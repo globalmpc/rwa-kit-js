@@ -61,7 +61,7 @@
     "check": "pnpm typecheck && pnpm test && pnpm build"
   },
   "dependencies": {
-    "@globalmpc/evm-log-walker": "0.1.1"
+    "@globalmpc/evm-log-walker": "0.1.2"
   },
   "devDependencies": {
     "@types/node": "22.20.4",
