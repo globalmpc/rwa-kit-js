@@ -6,6 +6,12 @@ All notable changes to `@globalmpc/evm-log-walker` are recorded here. The format
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-01
+
+### Changed
+
+- README: shorter maintainer line.
+
 ## [0.1.2] - 2026-11-30
 
 ### Fixed
@@ -58,6 +64,7 @@ First release.
   `E_INVALID_ARGUMENT`.
 
 [Unreleased]: https://github.com/globalmpc/rwa-kit-js/commits/main
+[0.1.3]: https://www.npmjs.com/package/@globalmpc/evm-log-walker/v/0.1.3
 [0.1.2]: https://www.npmjs.com/package/@globalmpc/evm-log-walker/v/0.1.2
 [0.1.1]: https://www.npmjs.com/package/@globalmpc/evm-log-walker/v/0.1.1
 [0.1.0]: https://www.npmjs.com/package/@globalmpc/evm-log-walker/v/0.1.0
