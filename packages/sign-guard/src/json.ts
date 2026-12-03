@@ -3,8 +3,8 @@ import type { SignPolicy } from "./policy.js";
 import type { SignRequest } from "./request.js";
 
 /**
- * Reads a policy written as JSON. JSON has no bigint, so amounts (`maxValue`, `maxAmount`, every
- * `window.max` except the authorization count) are decimal strings in base units: `"1000000"`, not
+ * Reads a policy written as JSON. JSON has no bigint, so amounts (`maxValue`, `maxGas`, `maxFeePerGas`,
+ * `maxFee`, `maxAmount`, every `window.max` except the authorization count) are decimal strings in base units: `"1000000"`, not
  * `1000000` or `1e6`, because a JSON number cannot hold every amount exactly. Everything else is
  * checked by `createSignGuard` exactly as for a policy written in code.
  */
@@ -14,7 +14,7 @@ export function policyFromJson(text: string): SignPolicy {
   const policy: Record<string, unknown> = { ...value };
   if (isRecord(value["transactions"])) {
     const transactions: Record<string, unknown> = { ...value["transactions"] };
-    convertAmount(transactions, "maxValue", "transactions.maxValue");
+    for (const key of ["maxValue", "maxGas", "maxFeePerGas", "maxFee"]) convertAmount(transactions, key, `transactions.${key}`);
     convertWindow(transactions, "transactions.window");
     if (Array.isArray(transactions["tokens"])) {
       transactions["tokens"] = transactions["tokens"].map((rule: unknown, index) => {
@@ -31,8 +31,8 @@ export function policyFromJson(text: string): SignPolicy {
 }
 
 /**
- * Reads one request or a list of them, in the shape `SignRequest` describes. `transaction.value`
- * is a decimal string in wei; a typed-data `domain.chainId` may be a number or a decimal string.
+ * Reads one request or a list of them, in the shape `SignRequest` describes. A transaction's `value`,
+ * `gas` and price fields are decimal strings; a typed-data `domain.chainId` may be a number or a decimal string.
  */
 export function requestsFromJson(text: string): SignRequest[] {
   const value = parse(text, "requests", "E_INVALID_ARGUMENT");
@@ -45,7 +45,9 @@ export function requestsFromJson(text: string): SignRequest[] {
     const request: Record<string, unknown> = { ...item };
     if (item["kind"] === "transaction" && isRecord(item["transaction"])) {
       const transaction: Record<string, unknown> = { ...item["transaction"] };
-      convertAmount(transaction, "value", `${where}: transaction.value`, "E_INVALID_ARGUMENT");
+      for (const key of ["value", "gas", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas"]) {
+        convertAmount(transaction, key, `${where}: transaction.${key}`, "E_INVALID_ARGUMENT");
+      }
       request["transaction"] = transaction;
     }
     if (item["kind"] === "typedData" && isRecord(item["typedData"]) && isRecord(item["typedData"]["domain"])) {

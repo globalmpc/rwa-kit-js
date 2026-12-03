@@ -16,6 +16,10 @@ export interface TransactionLike {
   to?: Address | null | undefined;
   value?: bigint | undefined;
   data?: Hex | undefined;
+  gas?: bigint | undefined;
+  gasPrice?: bigint | undefined;
+  maxFeePerGas?: bigint | undefined;
+  maxPriorityFeePerGas?: bigint | undefined;
   /** Not read by viem's serializer. Refused when present, so what is checked is what is signed. */
   input?: Hex | undefined;
   authorizationList?: readonly AuthorizationLike[] | undefined;

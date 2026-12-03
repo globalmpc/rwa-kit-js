@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { recoverAuthorizationAddress } from "viem/utils";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
@@ -96,7 +97,39 @@ describe("sign-guard check", () => {
   });
 });
 
+describe("the shipped example", () => {
+  const example = (name: string) => readFile(new URL(`../examples/${name}`, import.meta.url), "utf8");
+
+  it("gives the output the README shows", async () => {
+    const files = { "policy.json": await example("policy.json"), "requests.json": await example("requests.json") };
+    const result = await run(["check", "--policy", "policy.json", "requests.json", "--now", "0"], files);
+    expect(result.code).toBe(EXIT.DENIED);
+    expect(result.out.split("\n")).toEqual([
+      "policy is valid; 2 allowed, 3 refused",
+      "1. transaction: allowed (call allowed by the policy)",
+      "2. transaction: allowed (token transfer within the policy)",
+      expect.stringContaining("3. transaction: REFUSED window.exceeded"),
+      "4. transaction: REFUSED transaction.fee-per-gas-over-limit (price per gas 1000000000000 is above the limit of 5000000000)",
+      expect.stringContaining("5. authorization: REFUSED authorization.delegate-not-allowed"),
+    ]);
+    const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+    expect(readme).toContain(result.out.split("\n")[4]);
+  });
+});
+
 describe("JSON readers", () => {
+  it("converts fee limits and fee fields, and refuses numeric ones", () => {
+    const policy = policyFromJson(JSON.stringify({ chainIds: [CHAIN], transactions: { maxGas: "1", maxFeePerGas: "2", maxFee: "3" } }));
+    expect(policy.transactions).toMatchObject({ maxGas: 1n, maxFeePerGas: 2n, maxFee: 3n });
+    const transaction = { gas: "1", gasPrice: "2", maxFeePerGas: "3", maxPriorityFeePerGas: "4" };
+    expect(requestsFromJson(JSON.stringify({ kind: "transaction", transaction }))[0]).toMatchObject({
+      transaction: { gas: 1n, gasPrice: 2n, maxFeePerGas: 3n, maxPriorityFeePerGas: 4n },
+    });
+    expect(() => requestsFromJson(JSON.stringify({ kind: "transaction", transaction: { gas: 21000 } }))).toThrow("transaction.gas must be a decimal string");
+    expect(() => policyFromJson(JSON.stringify({ chainIds: [CHAIN], transactions: { maxFee: 5 } }))).toThrow("transactions.maxFee must be");
+  });
+
+
   it("converts amount strings to bigint and leaves the rest to validation", () => {
     const policy = policyFromJson(POLICY);
     expect(policy.transactions?.tokens?.[0]?.maxAmount).toBe(1_000n);

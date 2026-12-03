@@ -6,6 +6,22 @@ All notable changes to `@globalmpc/sign-guard` are recorded here. The format fol
 
 ## [Unreleased]
 
+### Added
+
+- Optional gas and fee limits per transaction: `transactions.maxGas`, `maxFeePerGas` and `maxFee`.
+  `maxFeePerGas` is held against every price field the transaction carries, so a legacy transaction
+  cannot hide its `gasPrice` behind a low `maxFeePerGas`. New rules: `transaction.fee-missing`,
+  `transaction.gas-over-limit`, `transaction.fee-per-gas-over-limit` and
+  `transaction.fee-over-limit`. Without a limit set, decisions are unchanged.
+- `examples/`: a sample policy, requests file and offline signing script, shipped with the package.
+
+### Changed
+
+- `requestsFromJson` reads `gas`, `gasPrice`, `maxFeePerGas` and `maxPriorityFeePerGas` as decimal
+  strings, like `value`, and refuses numbers.
+- README: the install line includes `viem`, the first example runs offline, and the error codes and
+  remaining exports are documented.
+
 ## [0.1.0] - 2026-10-31
 
 ### Added

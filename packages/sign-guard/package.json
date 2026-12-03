@@ -46,6 +46,7 @@
   },
   "files": [
     "dist",
+    "examples",
     "CHANGELOG.md",
     "LICENSE",
     "README.md"

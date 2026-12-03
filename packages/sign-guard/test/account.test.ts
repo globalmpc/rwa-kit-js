@@ -40,6 +40,14 @@ describe("guardAccount with a viem private-key account", () => {
     expect(guarded.source).toBe("privateKey");
   });
 
+  it("holds a transaction to the fee limits", async () => {
+    const policy = relayerPolicy();
+    const guarded = guardAccount(freshAccount(), { ...policy, transactions: { ...policy.transactions, maxFee: 100_000n } });
+    const call = { ...FEES, chainId: CHAIN, to: RELAY_TARGET, data: CHECK_IN };
+    await expect(guarded.signTransaction(call)).resolves.toMatch(/^0x02/);
+    expect((await refusal(guarded.signTransaction({ ...call, maxFeePerGas: 2n }))).rule).toBe("transaction.fee-over-limit");
+  });
+
   it("refuses a transfer to a stranger and signs nothing", async () => {
     const guarded = guardAccount(freshAccount(), relayerPolicy());
     const decision = await refusal(guarded.signTransaction({ ...FEES, chainId: CHAIN, to: TOKEN, data: transferData(STRANGER, 1n) }));
