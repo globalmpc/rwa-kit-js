@@ -1,6 +1,6 @@
 {
   "name": "@globalmpc/sign-guard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A signing policy for hot wallets. Wraps a viem account so every transaction, EIP-7702 authorization, typed-data and message signature is checked against a written allowlist first: pinned chain ids, allowed contracts and functions, native and token spend caps per transaction and per time window, no blind hash signing. Anything the policy does not name is refused.",
   "keywords": [
     "evm",

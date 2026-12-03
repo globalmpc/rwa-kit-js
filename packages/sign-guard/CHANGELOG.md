@@ -6,6 +6,8 @@ All notable changes to `@globalmpc/sign-guard` are recorded here. The format fol
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 
 - Optional gas and fee limits per transaction: `transactions.maxGas`, `maxFeePerGas` and `maxFee`.
@@ -75,4 +77,5 @@ All notable changes to `@globalmpc/sign-guard` are recorded here. The format fol
   0 allowed, 20 refused, 1 usage or invalid input, 2 a file could not be read.
 
 [Unreleased]: https://github.com/globalmpc/rwa-kit-js/commits/main
+[0.2.0]: https://www.npmjs.com/package/@globalmpc/sign-guard/v/0.2.0
 [0.1.0]: https://www.npmjs.com/package/@globalmpc/sign-guard/v/0.1.0
