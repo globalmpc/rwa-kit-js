@@ -43,6 +43,18 @@ export interface TransactionPolicy {
   maxValue?: bigint;
   /** Native value allowed across transactions in a sliding window, in wei. */
   window?: SpendWindow;
+  /** Largest gas limit one transaction may ask for, in gas units. Default: not limited. */
+  maxGas?: bigint;
+  /**
+   * Largest price per unit of gas, in wei, held against `gasPrice`, `maxFeePerGas` and
+   * `maxPriorityFeePerGas`, whichever the transaction carries. Default: not limited.
+   */
+  maxFeePerGas?: bigint;
+  /**
+   * Largest fee one transaction can cost, in wei: its gas limit times its price per gas. Layer 2
+   * data fees, charged apart from gas by some chains, are not part of it. Default: not limited.
+   */
+  maxFee?: bigint;
   /** Whether a transaction without `to` (a contract deployment) may be signed. Default false. */
   allowContractCreation?: boolean;
 }
@@ -115,6 +127,9 @@ export interface ResolvedPolicy {
     readonly tokens: ReadonlyMap<Address, ResolvedTokenRule>;
     readonly maxValue: bigint;
     readonly window: SpendWindow | undefined;
+    readonly maxGas: bigint | undefined;
+    readonly maxFeePerGas: bigint | undefined;
+    readonly maxFee: bigint | undefined;
     readonly allowContractCreation: boolean;
   };
   readonly authorizations: {
@@ -175,10 +190,19 @@ function resolveChainIds(chainIds: unknown): ReadonlySet<number> {
 
 function resolveTransactions(input: TransactionPolicy | undefined): ResolvedPolicy["transactions"] {
   if (input === undefined) {
-    return { calls: new Map(), tokens: new Map(), maxValue: 0n, window: undefined, allowContractCreation: false };
+    return {
+      calls: new Map(),
+      tokens: new Map(),
+      maxValue: 0n,
+      window: undefined,
+      maxGas: undefined,
+      maxFeePerGas: undefined,
+      maxFee: undefined,
+      allowContractCreation: false,
+    };
   }
   assertRecord(input, "transactions");
-  assertKeys(input, ["calls", "tokens", "maxValue", "window", "allowContractCreation"], "transactions");
+  assertKeys(input, ["calls", "tokens", "maxValue", "window", "maxGas", "maxFeePerGas", "maxFee", "allowContractCreation"], "transactions");
   const calls = new Map<Address, Set<Hex>>();
   for (const [index, rule] of listOf(input.calls, "transactions.calls").entries()) {
     const where = `transactions.calls[${index}]`;
@@ -221,6 +245,9 @@ function resolveTransactions(input: TransactionPolicy | undefined): ResolvedPoli
     tokens,
     maxValue: input.maxValue === undefined ? 0n : resolveAmount(input.maxValue, "transactions.maxValue"),
     window: input.window === undefined ? undefined : resolveSpendWindow(input.window, "transactions.window"),
+    maxGas: resolveLimit(input.maxGas, "transactions.maxGas"),
+    maxFeePerGas: resolveLimit(input.maxFeePerGas, "transactions.maxFeePerGas"),
+    maxFee: resolveLimit(input.maxFee, "transactions.maxFee"),
     allowContractCreation: input.allowContractCreation ?? false,
   };
 }
@@ -294,6 +321,10 @@ function resolveDuration(value: unknown, where: string): number {
 function resolveAmount(value: unknown, where: string): bigint {
   if (typeof value !== "bigint" || value < 0n) fail(`${where} must be a bigint of 0 or more, in base units`);
   return value;
+}
+
+function resolveLimit(value: unknown, where: string): bigint | undefined {
+  return value === undefined ? undefined : resolveAmount(value, where);
 }
 
 function resolveAddress(value: unknown, where: string): Address {

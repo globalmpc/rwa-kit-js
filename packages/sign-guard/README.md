@@ -9,8 +9,10 @@ A signing policy for hot wallets. It wraps a viem account so every transaction, 
 ![Animated walkthrough: eight steps showing a hot-wallet signing request, the policy, the chain check, the call allowlist, token caps, the spend window, the EIP-7702 delegation rule, and the signed or refused result](doc/how-it-works.gif)
 
 ```sh
-npm install @globalmpc/sign-guard
+npm install @globalmpc/sign-guard viem   # or: pnpm add @globalmpc/sign-guard viem
 ```
+
+The package itself has no runtime dependencies. `guardAccount` wraps a [viem](https://viem.sh) account and the examples import viem, so install it alongside; tested with viem 2.57.10. `createSignGuard` and the command line work without it.
 
 ## Why
 
@@ -19,6 +21,38 @@ A hot wallet's key signs whatever it is handed. When the machine or service that
 Every one of those signatures breaks a rule a policy can state in advance: delegate only to a contract you name, never more than one delegation an hour, never send a token to an address you did not list, never more than a set amount per transfer or per hour.
 
 ## Example
+
+Save as `sign.mjs` and run `node sign.mjs`. It uses a throwaway key and runs offline.
+
+```js
+import { findRefusal, guardAccount } from "@globalmpc/sign-guard";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+
+const contract = "0x1111111111111111111111111111111111111111"; // yours
+const account = guardAccount(privateKeyToAccount(generatePrivateKey()), {
+  chainIds: [56],
+  transactions: {
+    calls: [{ to: contract, selectors: ["0x183ff085"] }],   // checkIn() and nothing else
+    maxGas: 200_000n,
+    maxFeePerGas: 5_000_000_000n,                           // 5 gwei
+    maxFee: 500_000_000_000_000n,                           // 0.0005 BNB per transaction
+  },
+});
+
+const call = { chainId: 56, nonce: 0, to: contract, data: "0x183ff085", gas: 100_000n,
+               maxFeePerGas: 3_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n };
+
+await account.signTransaction(call);
+console.log("signed");
+
+try {
+  await account.signTransaction({ ...call, maxFeePerGas: 1_000_000_000_000n });
+} catch (error) {
+  console.log(findRefusal(error)?.decision.rule);            // transaction.fee-per-gas-over-limit
+}
+```
+
+The guarded account drops into a viem wallet client. This sketch needs your own key, addresses and network, and `auditLog` is yours:
 
 ```ts
 import { privateKeyToAccount } from "viem/accounts";
@@ -34,6 +68,7 @@ const account = guardAccount(privateKeyToAccount(process.env.RELAYER_KEY as `0x$
                window: { durationMs: 3_600_000, max: 2_000n * 10n ** 18n } }], // 2,000 per hour
     maxValue: parseEther("0.01"),
     window: { durationMs: 3_600_000, max: parseEther("0.05") },
+    maxFee: parseEther("0.001"),                                            // fee per transaction
   },
   typedData: [{ verifyingContract: "0x…yourContract", primaryTypes: ["ClaimPermit"] }],
 }, {
@@ -53,7 +88,7 @@ On a chain whose viem definition carries its own transaction serializer (Base an
 
 **The guard only protects what goes through it.** Inside the same process as the code that asks for signatures, it stops a bug, a malicious dependency calling the account, or a crafted request reaching the signer. It does not stop an attacker who controls that process: they can read the key from the environment and skip the wrapper.
 
-Real protection comes from running the guard where the key lives, apart from what asks for signatures: a small signing service that holds the key, applies this policy, and answers the application over an authenticated channel. The application never sees the key; the attacker who owns the application can only ask, and the policy answers. `createSignGuard` and `evaluate` are there for that case, or for a KMS or MPC co-signer that is not a viem account at all:
+Real protection comes from running the guard where the key lives, apart from what asks for signatures: a small signing service that holds the key, applies this policy, and answers the application over an authenticated channel. The application never sees the key; the attacker who owns the application can only ask, and the policy answers. `createSignGuard` and `evaluate` are there for that case, or for a KMS or MPC co-signer that is not a viem account at all (a sketch: `incoming`, `refuse` and `kms` are yours):
 
 ```ts
 import { createSignGuard, policyFromJson } from "@globalmpc/sign-guard";
@@ -81,12 +116,17 @@ Everything not named is refused. A policy with only `chainIds` signs nothing but
 | `transactions.tokens` | none | `{ token, maxAmount, window?, recipients? }`: an ERC-20 the key may send with `transfer(address,uint256)`, capped per transfer and per window, optionally only to listed recipients. Other functions on the token, `approve` included, need a `calls` entry. |
 | `transactions.maxValue` | `0n` | Largest native value per transaction, in wei. |
 | `transactions.window` | none | `{ durationMs, max }`: native value allowed in any sliding window. |
+| `transactions.maxGas` | not limited | Largest gas limit per transaction, in gas units. |
+| `transactions.maxFeePerGas` | not limited | Largest price per unit of gas, in wei. Every one of `gasPrice`, `maxFeePerGas` and `maxPriorityFeePerGas` the transaction carries is held to it. |
+| `transactions.maxFee` | not limited | Largest fee per transaction, in wei: `gas` times the highest of those prices. |
 | `transactions.allowContractCreation` | `false` | Whether a transaction without `to` may be signed. |
 | `authorizations.allow` | none | Contracts the account may delegate to under EIP-7702. |
 | `authorizations.window` | 1 per hour | `{ durationMs, max }`: how many delegations may be signed per window. |
 | `authorizations.resetWindow` | 25 per hour | `{ durationMs, max }`: how many delegation resets may be signed per window. |
 | `typedData` | none | `{ verifyingContract, name?, primaryTypes }`: EIP-712 messages the key may sign, on the policy's chain. |
 | `messages.prefixes` | none | Text messages (`personal_sign`) that start with one of these strings. |
+
+**Set the fee limits.** Without them a caller can spend the balance on fees through a call the policy allows. They are off by default. Once one is set, a transaction lacking a field it needs (`gas`, or both `gasPrice` and `maxFeePerGas`) is refused. viem's wallet client fills these in before signing.
 
 Amounts are bigints in base units. Unknown keys are refused, so a misspelt field fails at start-up instead of leaving the key with limits nobody wrote down. For a policy kept in a file, `policyFromJson` reads the same shape with amounts as decimal strings (`"maxAmount": "500000000000000000000"`).
 
@@ -99,12 +139,16 @@ Each decision carries a stable `rule`:
 | `hash.denied` | A raw 32-byte digest was asked for. Always refused: a digest can be a transaction, a delegation or a permit, and nothing shows which. |
 | `method.unknown` | A method the guard does not know, such as viem's `getHdKey`, was called through the wrapper; a signing method the account lacks; or a request `kind` the guard does not know. |
 | `chain.not-allowed` | A transaction with no chain id, or any request on a chain outside `chainIds` (delegation resets included). Typed data or an authorization with no usable chain id is refused as malformed instead. |
-| `transaction.malformed` | `chainId`, `to`, `value`, `data` or `authorizationList` of the wrong shape. |
+| `transaction.malformed` | `chainId`, `to`, `value`, `data` or `authorizationList` of the wrong shape, or, with a fee limit set, `gas` or a price that is not a bigint of 0 or more. |
 | `transaction.custom-serializer` | The caller passed its own serializer, which could sign other bytes than the fields checked. |
 | `transaction.input-field` | The transaction has `input`; calldata belongs in `data`, the field that is signed. |
 | `transaction.type-not-allowed` | A blob transaction or an unknown type. |
 | `transaction.creation-not-allowed` | No `to`, which deploys a contract. |
 | `transaction.value-over-limit` | Native value above `maxValue`. |
+| `transaction.fee-missing` | A gas or fee limit is set and the transaction lacks `gas`, or lacks both `gasPrice` and `maxFeePerGas`. |
+| `transaction.gas-over-limit` | `gas` above `maxGas`. |
+| `transaction.fee-per-gas-over-limit` | A price per gas above `maxFeePerGas`. |
+| `transaction.fee-over-limit` | `gas` times the price per gas is above `maxFee`. |
 | `transaction.target-not-allowed` | `to` is neither a `calls` contract nor a `tokens` token. |
 | `transaction.function-not-allowed` | The function selector is not listed for that contract. |
 | `transaction.authorization-list` | The transaction carries an EIP-7702 authorization that the rules below would refuse, or one without `address`. |
@@ -136,19 +180,24 @@ If a hostile delegation lands later, any funded account can broadcast the reset 
 
 ## Command line
 
-`sign-guard check` validates a policy file and runs requests through it, so a policy can be tested in CI without a key:
+`sign-guard check` validates a policy file and runs requests through it, so a policy can be tested in CI without a key. The package ships a sample policy, requests file and script in `examples/`. After installing, from your project folder (with pnpm, use `pnpm exec` in place of `npx`):
 
 ```sh
-npx --package @globalmpc/sign-guard sign-guard check --policy policy.json requests.json
+EXAMPLES=node_modules/@globalmpc/sign-guard/examples
+npx sign-guard check --policy $EXAMPLES/policy.json $EXAMPLES/requests.json   # exits 20: three are refused
+node $EXAMPLES/sign.mjs
 ```
 
 ```
-policy is valid; 2 allowed, 2 refused
+policy is valid; 2 allowed, 3 refused
 1. transaction: allowed (call allowed by the policy)
 2. transaction: allowed (token transfer within the policy)
-3. transaction: REFUSED window.exceeded (token:56:0x… would pass its limit of 1500 per 3600000 ms)
-4. authorization: REFUSED authorization.delegate-not-allowed (delegating this account to 0x… is not allowed: …)
+3. transaction: REFUSED window.exceeded (token:56:0x2222222222222222222222222222222222222222 would pass its limit of 800000000000000000000 per 3600000 ms)
+4. transaction: REFUSED transaction.fee-per-gas-over-limit (price per gas 1000000000000 is above the limit of 5000000000)
+5. authorization: REFUSED authorization.delegate-not-allowed (delegating this account to 0x6666666666666666666666666666666666666666 is not allowed: the contract would control the account and everything it holds)
 ```
+
+Without installing first: `npx --package @globalmpc/sign-guard sign-guard check --policy policy.json requests.json`. In the JSON files, amounts, `gas` and prices are decimal strings.
 
 Requests are judged in order with the windows applied; `--step <ms>` moves the clock between them, `--now <ms>` sets the start, `--json` prints the decisions as JSON. Exit codes: 0 every request allowed (or a valid policy and no requests), 20 at least one refused, 1 usage error or invalid policy or request file, 2 a file could not be read.
 
@@ -163,6 +212,20 @@ Requests are judged in order with the windows applied; `--step <ms>` moves the c
 - `createMemoryLedger()`, `SpendLedger`: where window amounts are recorded (see below).
 - `presignResets(account, { chainId, fromNonce, count })`: signed authorizations that clear a delegation.
 
+- `SignGuardError`: the error every function here throws on purpose; `code` says why (below).
+- `TRANSFER_SELECTOR`, `ZERO_ADDRESS`: `transfer(address,uint256)`'s selector, and the zero address.
+- `DEFAULT_AUTHORIZATION_WINDOW`, `DEFAULT_RESET_WINDOW`, `MAX_PRESIGNED_RESETS` (1000): the default delegation and reset windows, and the most resets `presignResets` signs in one call.
+
+### Errors
+
+| `code` | Thrown when | What to do |
+|---|---|---|
+| `E_INVALID_POLICY` | `resolvePolicy`, `createSignGuard`, `guardAccount` or `policyFromJson` gets a malformed policy, including text that is not JSON. | Fix the field the message names. Nothing is signed under it. |
+| `E_INVALID_ARGUMENT` | Something other than the policy is wrong: an unknown option, a non-local account, guard options passed with a ready-made guard, bad `presignResets` numbers, or a bad requests file. | Fix the call. |
+| `E_DENIED` | The guarded account refused a request. `decision.rule` and `decision.reason` say why. | Read it with `findRefusal(error)`. |
+
+`createSignGuard().check` does not throw for a refusal: it returns a decision with `allowed: false`.
+
 ### Windows across processes
 
 The default ledger lives in the signing process's memory and empties when it restarts. One process per key makes it exact. If several processes sign with the same key, implement `SpendLedger` over shared storage (a database row under a lock, a Redis script) so `reserve` stays atomic across them; otherwise each process enforces the full window on its own. When several keys share one ledger, give each key its own `scope`, such as its address, so their windows stay apart. Guards of the same key (one policy per chain) should share one ledger and the key's scope, with the same `authorizations.window` and `resetWindow`: the delegation and reset caps then hold per key, while native and token windows are already kept per chain. A ledger key is bound to one window length; the memory ledger refuses a second length (`ledger.failed`) rather than let the shorter window erase what the longer one still counts.
@@ -171,7 +234,8 @@ The default ledger lives in the signing process's memory and empties when it res
 
 - **It does not keep the key safe.** It decides what the key may sign; where the key is stored is up to you.
 - **It does not judge a contract.** A function you allowed does whatever that contract does with it. Allow narrow functions on contracts you control.
-- **It does not cap gas.** Spend windows count `value` and token amounts, not fees.
+- **It does not cap fees over time.** The fee limits apply to one transaction each; spend windows count `value` and token amounts, not fees, so many transactions within the limits can still add up.
+- **It does not cap fees a chain charges apart from gas**, such as the data fee on some Layer 2 chains.
 - **It does not decode every token function.** Only `transfer(address,uint256)` on a listed token is amount-checked. A `calls` entry for `transferFrom`, `approve` or any other function on a token is allowed as written, without caps.
 - **It does not watch the chain.** A delegation or drain that happened anyway needs a monitor on the wallet's address.
 

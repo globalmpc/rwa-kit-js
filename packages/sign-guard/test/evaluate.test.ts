@@ -27,6 +27,45 @@ function rule(request: SignRequest): string {
   return evaluate(request, policy).rule;
 }
 
+describe("gas and fee limits", () => {
+  const base = relayerPolicy();
+  const limited = resolvePolicy({ ...base, transactions: { ...base.transactions, maxGas: 100_000n, maxFeePerGas: 50n, maxFee: 2_000_000n } });
+  const call: TransactionLike = { chainId: CHAIN, to: RELAY_TARGET, data: CHECK_IN };
+  const judge = (fees: object) => evaluate(tx({ ...call, ...fees } as TransactionLike), limited).rule;
+
+  it.each([
+    ["within every limit", { gas: 40_000n, maxFeePerGas: 50n, maxPriorityFeePerGas: 1n }, "allowed"],
+    ["exactly the total", { gas: 100_000n, gasPrice: 20n }, "allowed"],
+    ["too much gas", { gas: 100_001n, gasPrice: 1n }, "transaction.gas-over-limit"],
+    ["a high gas price", { gas: 21_000n, gasPrice: 51n }, "transaction.fee-per-gas-over-limit"],
+    ["a high fee cap", { gas: 21_000n, maxFeePerGas: 51n }, "transaction.fee-per-gas-over-limit"],
+    ["a high tip", { gas: 21_000n, maxFeePerGas: 1n, maxPriorityFeePerGas: 51n }, "transaction.fee-per-gas-over-limit"],
+    ["a high gas price beside a low fee cap", { type: "legacy", gas: 21_000n, maxFeePerGas: 1n, gasPrice: 10n ** 15n }, "transaction.fee-per-gas-over-limit"],
+    ["too large a total", { gas: 100_000n, maxFeePerGas: 21n }, "transaction.fee-over-limit"],
+    ["no gas", { gasPrice: 1n }, "transaction.fee-missing"],
+    ["no price", { gas: 21_000n }, "transaction.fee-missing"],
+    ["only a tip", { gas: 21_000n, maxPriorityFeePerGas: 1n }, "transaction.fee-missing"],
+    ["a numeric gas", { gas: 21_000, gasPrice: 1n }, "transaction.malformed"],
+    ["a negative price", { gas: 21_000n, gasPrice: -1n }, "transaction.malformed"],
+  ])("judges %s", (_name, fees, expected) => {
+    expect(judge(fees)).toBe(expected);
+  });
+
+  it.each([
+    ["maxGas", { maxGas: 50_000n }, { gas: 50_000n }, { gas: 50_001n }],
+    ["maxFeePerGas", { maxFeePerGas: 5n }, { gasPrice: 5n }, { gasPrice: 6n }],
+    ["maxFee", { maxFee: 100n }, { gas: 10n, gasPrice: 10n }, { gas: 10n, gasPrice: 11n }],
+  ])("applies %s on its own", (_name, limit, within, over) => {
+    const one = resolvePolicy({ ...base, transactions: { ...base.transactions, ...limit } });
+    expect(evaluate(tx({ ...call, ...within }), one).allowed).toBe(true);
+    expect(evaluate(tx({ ...call, ...over }), one).allowed).toBe(false);
+  });
+
+  it("checks nothing about fees when the policy sets no limit", () => {
+    expect(rule(tx({ ...call, gas: 10n ** 9n, gasPrice: 10n ** 15n }))).toBe("allowed");
+  });
+});
+
 describe("transactions", () => {
   it("allows the named function on the named contract", () => {
     const verdict = evaluate(tx({ chainId: CHAIN, to: RELAY_TARGET, data: CHECK_IN }), policy);

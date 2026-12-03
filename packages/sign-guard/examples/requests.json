@@ -1,0 +1,54 @@
+[
+  {
+    "kind": "transaction",
+    "transaction": {
+      "chainId": 56,
+      "to": "0x1111111111111111111111111111111111111111",
+      "data": "0x183ff085",
+      "gas": "100000",
+      "maxFeePerGas": "3000000000",
+      "maxPriorityFeePerGas": "1000000000"
+    }
+  },
+  {
+    "kind": "transaction",
+    "transaction": {
+      "chainId": 56,
+      "to": "0x2222222222222222222222222222222222222222",
+      "data": "0xa9059cbb000000000000000000000000333333333333333333333333333333333333333300000000000000000000000000000000000000000000001b1ae4d6e2ef500000",
+      "gas": "100000",
+      "maxFeePerGas": "3000000000",
+      "maxPriorityFeePerGas": "1000000000"
+    }
+  },
+  {
+    "kind": "transaction",
+    "transaction": {
+      "chainId": 56,
+      "to": "0x2222222222222222222222222222222222222222",
+      "data": "0xa9059cbb000000000000000000000000333333333333333333333333333333333333333300000000000000000000000000000000000000000000001b1ae4d6e2ef500000",
+      "gas": "100000",
+      "maxFeePerGas": "3000000000",
+      "maxPriorityFeePerGas": "1000000000"
+    }
+  },
+  {
+    "kind": "transaction",
+    "transaction": {
+      "chainId": 56,
+      "to": "0x1111111111111111111111111111111111111111",
+      "data": "0x183ff085",
+      "gas": "100000",
+      "maxFeePerGas": "1000000000000",
+      "maxPriorityFeePerGas": "1000000000"
+    }
+  },
+  {
+    "kind": "authorization",
+    "authorization": {
+      "address": "0x6666666666666666666666666666666666666666",
+      "chainId": 56,
+      "nonce": 1
+    }
+  }
+]

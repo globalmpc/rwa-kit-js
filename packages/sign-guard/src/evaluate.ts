@@ -131,6 +131,8 @@ function evaluateTransaction(transaction: TransactionLike, customSerializer: boo
   if (value > policy.transactions.maxValue) {
     return deny("transaction.value-over-limit", `value ${value} is above the limit of ${policy.transactions.maxValue} per transaction`, base);
   }
+  const overFee = evaluateFees(transaction, policy, base);
+  if (overFee !== undefined) return overFee;
   const spends: Spend[] = [];
   const nativeWindow = policy.transactions.window;
   if (value > 0n && nativeWindow !== undefined) {
@@ -168,6 +170,41 @@ function evaluateTransaction(transaction: TransactionLike, customSerializer: boo
     return deny("transaction.target-not-allowed", `${target} is not a contract or recipient the policy allows`, base);
   }
   return deny("transaction.function-not-allowed", `function ${selector} on ${target} is not allowed`, base);
+}
+
+/**
+ * The gas and fee limits, or undefined when the transaction is within them. Every price field present
+ * is held to the limit, because which one is signed depends on the transaction type: a legacy
+ * transaction signs `gasPrice` and ignores `maxFeePerGas`. A field a limit needs and the transaction
+ * lacks is refused, since whoever fills it in later is not bound by the policy.
+ */
+function evaluateFees(transaction: TransactionLike, policy: ResolvedPolicy, base: Summary): Verdict | undefined {
+  const { maxGas, maxFeePerGas, maxFee } = policy.transactions;
+  if (maxGas === undefined && maxFeePerGas === undefined && maxFee === undefined) return undefined;
+  const { gas, gasPrice, maxFeePerGas: feeCap, maxPriorityFeePerGas: tip } = transaction;
+  for (const [name, field] of Object.entries({ gas, gasPrice, maxFeePerGas: feeCap, maxPriorityFeePerGas: tip })) {
+    if (field !== undefined && (typeof field !== "bigint" || field < 0n)) {
+      return deny("transaction.malformed", `${name} must be a bigint of 0 or more`, base);
+    }
+  }
+  const prices = [gasPrice, feeCap].filter((price) => price !== undefined);
+  if (gas === undefined && (maxGas !== undefined || maxFee !== undefined)) {
+    return deny("transaction.fee-missing", "the transaction has no `gas`, so the policy's gas and fee limits cannot be checked", base);
+  }
+  if (prices.length === 0 && (maxFeePerGas !== undefined || maxFee !== undefined)) {
+    return deny("transaction.fee-missing", "the transaction has neither `gasPrice` nor `maxFeePerGas`, so the policy's fee limits cannot be checked", base);
+  }
+  if (maxGas !== undefined && gas !== undefined && gas > maxGas) {
+    return deny("transaction.gas-over-limit", `gas ${gas} is above the limit of ${maxGas} per transaction`, { ...base, gas: gas.toString() });
+  }
+  const price = [...prices, tip ?? 0n].reduce((highest, next) => (next > highest ? next : highest), 0n);
+  if (maxFeePerGas !== undefined && price > maxFeePerGas) {
+    return deny("transaction.fee-per-gas-over-limit", `price per gas ${price} is above the limit of ${maxFeePerGas}`, { ...base, feePerGas: price.toString() });
+  }
+  if (maxFee !== undefined && gas !== undefined && gas * price > maxFee) {
+    return deny("transaction.fee-over-limit", `the fee can reach ${gas * price}, above the limit of ${maxFee} per transaction`, { ...base, fee: (gas * price).toString() });
+  }
+  return undefined;
 }
 
 function evaluateAuthorization(authorization: AuthorizationLike, policy: ResolvedPolicy): Verdict {
