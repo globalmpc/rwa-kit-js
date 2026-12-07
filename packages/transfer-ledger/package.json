@@ -1,6 +1,6 @@
 {
   "name": "@globalmpc/transfer-ledger",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Check a bulk token payout against what was meant to be paid. Reads every ERC-20 transfer by transaction hash and log index, so one multisend counts as hundreds of payments, and reports missing payments, duplicates and overpayments. Runs offline in CI, with a non-zero exit code when a round is not clean.",
   "keywords": [
     "evm",

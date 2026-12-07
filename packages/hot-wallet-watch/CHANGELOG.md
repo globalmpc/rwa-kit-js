@@ -6,6 +6,13 @@ All notable changes to `@globalmpc/hot-wallet-watch` are recorded here. The form
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-07
+
+### Changed
+
+- `@globalmpc/evm-log-walker` is now 0.1.3.
+- README: maintainer line. `author` and `homepage` point to globalmpc.tech.
+
 ## [0.1.0] - 2026-10-31
 
 ### Added
@@ -54,4 +61,5 @@ All notable changes to `@globalmpc/hot-wallet-watch` are recorded here. The form
   closes early.
 
 [Unreleased]: https://github.com/globalmpc/rwa-kit-js/commits/main
+[0.1.1]: https://www.npmjs.com/package/@globalmpc/hot-wallet-watch/v/0.1.1
 [0.1.0]: https://www.npmjs.com/package/@globalmpc/hot-wallet-watch/v/0.1.0

@@ -6,6 +6,17 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-07
+
+### Fixed
+
+- Reading a payout round no longer fails when an endpoint returns a very large batch of logs:
+  `@globalmpc/evm-log-walker` is now 0.1.3, which carries that fix.
+
+### Changed
+
+- README: maintainer line. `author` and `homepage` point to globalmpc.tech.
+
 ## [0.1.1] - 2026-10-31
 
 ### Changed
@@ -35,5 +46,6 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
   for a keyed URL, from `TRANSFER_LEDGER_RPC`, and are reported by origin only.
 
 [Unreleased]: https://github.com/globalmpc/rwa-kit-js/commits/main
+[0.1.2]: https://www.npmjs.com/package/@globalmpc/transfer-ledger/v/0.1.2
 [0.1.1]: https://www.npmjs.com/package/@globalmpc/transfer-ledger/v/0.1.1
 [0.1.0]: https://www.npmjs.com/package/@globalmpc/transfer-ledger/v/0.1.0

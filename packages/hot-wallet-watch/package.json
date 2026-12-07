@@ -1,6 +1,6 @@
 {
   "name": "@globalmpc/hot-wallet-watch",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Watch hot wallets for the signs of a takeover, block by block: an EIP-7702 delegation to a contract you did not approve, code appearing at the address, a nonce moving without your own send, and native or token outflows above a set rate. Every reading is cross-checked across independent RPC endpoints, and any one of them seeing trouble raises the alarm.",
   "keywords": [
     "evm",
