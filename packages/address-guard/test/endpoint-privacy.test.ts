@@ -4,6 +4,7 @@
  */
 import { createRpc, redactEndpoint } from "@globalmpc/evm-log-walker";
 import { describe, expect, it } from "vitest";
+import { connectSameChain } from "../src/chain.js";
 import { EXIT, runAddressGuard, type CliIo } from "../src/cli/address-guard.js";
 import { redactSecrets, secretsFromEndpoints } from "../src/redact.js";
 import { defaultEndpointLabel, rpcLogSource } from "../src/sources.js";
@@ -27,7 +28,7 @@ function io(over: Partial<CliIo> = {}): CliIo & { out: string[]; err: string[] }
 describe("provenance does not claim an endpoint that may not have answered", () => {
   it("lists every configured endpoint without echoing any part of the URL", async () => {
     const chain = fakeChain({ head: 100, transfers: [] });
-    const rpc = createRpc({
+    const { rpc } = await connectSameChain({
       urls: ["https://first.example/key-one", "https://second.example/key-two"],
       fetch: chain.fetch,
     });
@@ -85,8 +86,9 @@ describe("a provider's error text cannot carry a credential to stderr", () => {
     const written = [...context.out, ...context.err].join("\n");
     expect(written).not.toContain(key);
     expect(written).toContain("[redacted]");
-    // The origin is still named, so the message remains diagnosable.
-    expect(written).toContain("rpc.example");
+    // The endpoint is named by position, not by a host that may itself be the key.
+    expect(written).toContain("endpoint-1");
+    expect(written).not.toContain("rpc.example");
   });
 });
 

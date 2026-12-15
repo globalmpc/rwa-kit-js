@@ -8,6 +8,8 @@ export type StatsErrorCode =
   | "E_INVALID_ARGUMENT"
   /** A log shaped like a `Transfer` event did not decode: wrong topic count or a malformed address. */
   | "E_MALFORMED_TRANSFER"
+  /** The contract emits a `Transfer` event of a shape this package does not read, such as ERC-721's. */
+  | "E_UNSUPPORTED_CONTRACT"
   /** A transaction or receipt the endpoint returned is missing a field this package needs. */
   | "E_MALFORMED_TX";
 

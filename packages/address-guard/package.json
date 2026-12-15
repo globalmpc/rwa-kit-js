@@ -1,7 +1,7 @@
 {
   "name": "@globalmpc/address-guard",
-  "version": "0.1.1",
-  "description": "Catch address-poisoning look-alikes before you send. Derives the recipients you have really sent to from your own outgoing transfers, then flags a destination that shares the first and last 4 hex characters of one of them but differs in the middle, and checks the EIP-55 checksum. Runs offline in CI with a non-zero exit code.",
+  "version": "0.2.0",
+  "description": "Catch address-poisoning look-alikes before you send. Derives the recipients you have really sent to from your own outgoing transfers, then flags a destination that shares the first and last 4 hex characters of one of them but differs in the middle, and checks the EIP-55 checksum. Exits non-zero on a bad destination, for use in CI; reading history needs an RPC endpoint.",
   "keywords": [
     "evm",
     "bnb-chain",
@@ -46,6 +46,7 @@
   },
   "files": [
     "dist",
+    "examples",
     "CHANGELOG.md",
     "LICENSE",
     "README.md"

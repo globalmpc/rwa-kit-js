@@ -122,6 +122,35 @@ describe("a header is an exact field name", () => {
   });
 });
 
+describe("payout lists that transfer-ledger accepts", () => {
+  it("finds the recipient column when a round comes first", () => {
+    const rows = parsePayoutCsv(`round,recipient,amount\nQ3,${GENUINE},12.5\n`);
+    expect(rows).toEqual([{ line: 2, raw: GENUINE, recipient: GENUINE, rest: "Q3,12.5" }]);
+  });
+
+  it("checks the recipient column the ledger pays, not a first-column address alias", () => {
+    const rows = parsePayoutCsv(`address,recipient,amount\n${GENUINE},${IMITATOR},12.5\n`);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ raw: IMITATOR, recipient: IMITATOR });
+  });
+
+  it("accepts quoted values and a quoted header, in any column order", () => {
+    const rows = parsePayoutCsv(`"Amount","Recipient"\n"12.5","${GENUINE}"\n`);
+    expect(rows[0]).toMatchObject({ raw: GENUINE, recipient: GENUINE });
+    expect(parsePayoutCsv(`"${GENUINE}",5\n`)[0]).toMatchObject({ recipient: GENUINE, rest: "5" });
+  });
+
+  it("reports a row with the wrong number of values as invalid rather than guessing", () => {
+    const rows = parsePayoutCsv(`round,recipient,amount\nQ3,${GENUINE},1,000\nQ3\n`);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.recipient === undefined)).toBe(true);
+  });
+
+  it("does not take a data row for a header because a later value says recipient", () => {
+    expect(parsePayoutCsv(`nonsense,recipient\n${GENUINE}\n`)).toHaveLength(2);
+  });
+});
+
 describe("one crowded bucket produces bounded evidence", () => {
   it("caps the matches reported and states the true total", async () => {
     // 60 addresses sharing the compared window, so every row matches every other.
@@ -172,18 +201,24 @@ describe("a crowded bucket is not rescanned per row", () => {
     expect(payload.results[0]?.imitatesTotal).toBe(39);
   });
 
-  it("stays fast with many rows in one bucket", async () => {
-    const rows = Array.from({ length: 3_000 }, (_, i) => `0xabcd${i.toString(16).padStart(32, "0")}abcd`);
-    const context = io({ readFile: async () => rows.join("\n") });
-    const started = Date.now();
-    expect(
-      await runAddressGuard(
-        ["payouts", "/f.csv", "--owner", OWNER, "--rpc", "https://r.example", "--token", TOKEN],
-        context,
-      ),
-    ).toBe(EXIT.LOOKALIKE);
-    expect(Date.now() - started).toBeLessThan(5_000);
-  });
+  it("grows in step with the rows in one bucket, not with their square", async () => {
+    const run = async (count: number): Promise<number> => {
+      const rows = Array.from({ length: count }, (_, i) => `0xabcd${i.toString(16).padStart(32, "0")}abcd`);
+      const context = io({ readFile: async () => rows.join("\n") });
+      const started = performance.now();
+      expect(await runAddressGuard(["payouts", "/f.csv", "--owner", OWNER, "--rpc", "https://r.example", "--token", TOKEN], context)).toBe(
+        EXIT.LOOKALIKE,
+      );
+      return performance.now() - started;
+    };
+    // Compared with itself on the same machine, so a slow runner or coverage slows both runs alike.
+    // Eight times the rows measured about 8x the time, with coverage too; copying the bucket for
+    // every row, the quadratic cost the evidence cap removed, measured about 30x.
+    await run(500); // warm-up, so the first measurement does not pay for compilation
+    const small = Math.min(await run(1_000), await run(1_000));
+    const large = await run(8_000);
+    expect(large / small).toBeLessThan(20);
+  }, 120_000);
 });
 
 describe("a batch peer is not described as a recipient the owner paid", () => {

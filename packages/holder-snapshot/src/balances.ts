@@ -11,6 +11,11 @@ export interface Holder {
 export interface ReplayOptions {
   /** The snapshot block. Transfers after it are ignored; transfers in it are included. */
   atBlock: number;
+  /**
+   * Continue an earlier replay: its balances and count after every block up to `throughBlock`.
+   * A transfer in or before that block is then refused as out of order.
+   */
+  resume?: { holders: readonly Holder[]; applied: number; throughBlock: number };
 }
 
 /**
@@ -53,6 +58,11 @@ export class BalanceReplay {
       throw new SnapshotError("E_INVALID_ARGUMENT", `atBlock must be a non-negative integer, got ${String(options.atBlock)}`);
     }
     this.#atBlock = options.atBlock;
+    if (options.resume !== undefined) {
+      for (const holder of options.resume.holders) this.#balances.set(normalizeAddress(holder.address), holder.balance);
+      this.#applied = options.resume.applied;
+      this.#block = options.resume.throughBlock + 1;
+    }
   }
 
   /** Transfers applied so far, after dropping duplicates and anything after the snapshot block. */

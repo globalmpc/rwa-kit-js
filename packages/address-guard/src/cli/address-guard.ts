@@ -2,13 +2,14 @@ import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { createRpc, redactEndpoint, WalkerError, type Rpc } from "@globalmpc/evm-log-walker";
 import { assessRecipient, type Assessment, type Verdict } from "../assess.js";
+import { connectSameChain } from "../chain.js";
 import { checksumState, toChecksum } from "../checksum.js";
 import { GuardError } from "../errors.js";
 import { checkedAddress, isAddress, normalizeAddress, type Address } from "../hex.js";
 import type { BlockRange, History, HistoryEvent, HistorySource, SourceInfo } from "../history.js";
 import { DEFAULT_PREFIX, DEFAULT_SUFFIX, findLookalikes } from "../lookalike.js";
 import { parsePayoutCsv } from "../payouts.js";
-import { rpcLogSource } from "../sources.js";
+import { DEFAULT_MAX_BLOCKS, rpcLogSource, type RpcLogSourceOptions } from "../sources.js";
 import { redactSecrets, secretsFromEndpoints } from "../redact.js";
 import { deriveTrustedRecipients } from "../trusted.js";
 
@@ -76,6 +77,8 @@ derived from your own outgoing sends: a successful, non-zero transfer whose
 transaction you signed. A destination sharing the first and last 4 hex
 characters of one of them, but differing in the middle, is a look-alike.
 
+Run without installing:  npx @globalmpc/address-guard <command> [options]
+
 Commands:
   check <candidate>    judge one destination against the owner's history
   scan <owner>         list look-alikes that sent dust or zero-value
@@ -86,7 +89,8 @@ Commands:
 Options:
   --owner <address>    the account whose history is the source of trust
                         (required by check and payouts)
-  --rpc <url>          JSON-RPC endpoint; repeat to add fallbacks
+  --rpc <url>          JSON-RPC endpoint; repeat to add fallbacks. Every one
+                        must serve the same chain and answer when asked
   --token <address>    the ERC-20 to read; repeat for several. REQUIRED by
                         check, scan and payouts. Any contract can emit
                         Transfer(you, anyone, value) without moving a token, so
@@ -94,6 +98,9 @@ Options:
                         of a payment rather than of a signature
   --from-block <n>     first block to read. Default: the most recent window
   --to-block <n>       last block to read. Default finalized
+  --max-blocks <n>     largest number of blocks read; a wider range keeps the
+                        most recent. Default ${DEFAULT_MAX_BLOCKS}, about 4.7
+                        days on BNB Smart Chain
   --min-value <raw>    smallest transfer, in base units, that counts as a real
                         send. Default 1
   --prefix <n>         leading hex characters compared. Default 4
@@ -110,9 +117,11 @@ Exit codes: 0 trusted, 10 new, 15 review (two trusted addresses look alike),
 20 look-alike, 30 invalid or bad checksum, 1 usage error, 2 the history could
 not be read.
 
-Every --json payload carries a "source" object naming the endpoint, by origin
-only, and the block range the answer was derived from. "checksum" needs no
-history and reports source null.
+Progress of a long read is written to stderr, so --json output stays clean.
+
+Every --json payload carries a "source" object naming the chain id, the endpoint
+by its position in the list, and the block range the answer was derived from.
+"checksum" needs no history and reports source null.
 
 There is no --indexer flag. indexerThenRpc in the library will prefer an
 indexer over RPC, but only one that states the block range it has actually
@@ -127,6 +136,7 @@ interface Options {
   tokens?: Address[];
   fromBlock?: number;
   toBlock?: number;
+  maxBlocks?: number;
   minValueRaw?: bigint;
   prefix?: number;
   suffix?: number;
@@ -452,17 +462,49 @@ async function loadHistory(owner: Address, options: Options, io: CliIo): Promise
         "token, so a send only proves a payment when it comes from a token you name",
     );
   }
-  const rpc = createRpc({
+  const rpcOptions = {
     urls: [...options.rpc],
     ...(io.fetch !== undefined ? { fetch: io.fetch } : {}),
+  };
+  // An injected source never reads the endpoints, so there is no chain to check.
+  if (io.source !== undefined) {
+    return io.source(createRpc(rpcOptions)).fetch(owner, requestedRange(options));
+  }
+  const { rpc } = await connectSameChain(rpcOptions);
+  const source = rpcLogSource(rpc, {
+    tokens: options.tokens,
+    onCheckpoint: progress(io),
+    ...(options.toBlock !== undefined ? { toBlock: options.toBlock } : {}),
+    ...(options.maxBlocks !== undefined ? { maxBlocks: options.maxBlocks } : {}),
   });
-  const source =
-    io.source?.(rpc) ??
-    rpcLogSource(rpc, {
-      tokens: options.tokens,
-      ...(options.toBlock !== undefined ? { toBlock: options.toBlock } : {}),
-    });
-  return source.fetch(owner, requestedRange(options));
+  const history = await source.fetch(owner, requestedRange(options));
+  if (options.fromBlock !== undefined && history.source.fromBlock > options.fromBlock) {
+    io.stderr(
+      `warning: --from-block ${options.fromBlock} is outside the window, so blocks were read from ` +
+        `${history.source.fromBlock}. Raise --max-blocks to read further back.`,
+    );
+  }
+  return history;
+}
+
+/** Percentage of a walk between two progress lines. */
+const PROGRESS_STEP = 10;
+
+/**
+ * Writes how far each of the two walks has got, at most once per `PROGRESS_STEP` percent. A walk
+ * that finishes in its first batch says nothing: there was no wait to explain.
+ */
+function progress(io: CliIo): NonNullable<RpcLogSourceOptions["onCheckpoint"]> {
+  const reported = new Map<string, number>();
+  return ({ phase, fromBlock, nextBlock, toBlock }) => {
+    const done = nextBlock > toBlock;
+    const last = reported.get(phase);
+    if (done && last === undefined) return;
+    const percent = Math.floor((100 * (Math.min(nextBlock, toBlock + 1) - fromBlock)) / (toBlock - fromBlock + 1));
+    if (!done && last !== undefined && percent < last + PROGRESS_STEP) return;
+    reported.set(phase, percent);
+    io.stderr(`reading ${phase} transfers: ${percent}% (blocks ${fromBlock}-${toBlock})`);
+  };
 }
 
 /** The bounds the user asked for, with no resolution. Used when there is no indexer to verify. */
@@ -484,7 +526,8 @@ async function loadTrusted(
 }
 
 function describe(source: SourceInfo, trustedCount: number): string {
-  return `source: ${source.kind} ${source.endpoint}, blocks ${source.fromBlock}-${source.toBlock}, ${trustedCount} trusted recipient(s)`;
+  const chain = source.chainId === undefined ? "" : `, chain ${source.chainId}`;
+  return `source: ${source.kind} ${source.endpoint}${chain}, blocks ${source.fromBlock}-${source.toBlock}, ${trustedCount} trusted recipient(s)`;
 }
 
 /** `bigint` has no JSON form, so every one is written as a base-10 string. */
@@ -522,6 +565,7 @@ function parse(
       token: { type: "string", multiple: true },
       "from-block": { type: "string" },
       "to-block": { type: "string" },
+      "max-blocks": { type: "string" },
       "min-value": { type: "string" },
       prefix: { type: "string" },
       suffix: { type: "string" },
@@ -538,6 +582,7 @@ function parse(
     ...(values.token !== undefined ? { tokens: values.token.map((t) => checkedAddress(t, "--token")) } : {}),
     ...(values["from-block"] !== undefined ? { fromBlock: integer(values["from-block"], "--from-block") } : {}),
     ...(values["to-block"] !== undefined ? { toBlock: integer(values["to-block"], "--to-block") } : {}),
+    ...(values["max-blocks"] !== undefined ? { maxBlocks: positive(values["max-blocks"], "--max-blocks") } : {}),
     ...(values["min-value"] !== undefined ? { minValueRaw: natural(values["min-value"], "--min-value") } : {}),
     ...(values.prefix !== undefined ? { prefix: integer(values.prefix, "--prefix") } : {}),
     ...(values.suffix !== undefined ? { suffix: integer(values.suffix, "--suffix") } : {}),
@@ -572,6 +617,14 @@ function integer(value: string, name: string): number {
       "E_INVALID_ARGUMENT",
       `${name} is above Number.MAX_SAFE_INTEGER (${Number.MAX_SAFE_INTEGER}), got "${value}"`,
     );
+  }
+  return parsed;
+}
+
+function positive(value: string, name: string): number {
+  const parsed = integer(value, name);
+  if (parsed < 1) {
+    throw new GuardError("E_INVALID_ARGUMENT", `${name} must be at least 1, got "${value}"`);
   }
   return parsed;
 }

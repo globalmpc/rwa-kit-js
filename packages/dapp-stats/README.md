@@ -14,26 +14,38 @@ Two ways to use it, both first-class:
 ![Animated walkthrough: eight steps showing the dapp-stats request, block range, Transfer log walk, UTC day grouping, holder replay, transaction receipts, return rate, and the published JSON and HTML page](doc/how-it-works.gif)
 
 ```sh
-npm install @globalmpc/dapp-stats
+npm install @globalmpc/dapp-stats @globalmpc/evm-log-walker   # or: pnpm add @globalmpc/dapp-stats @globalmpc/evm-log-walker
+```
+
+Needs Node.js 22.14 or newer. [`@globalmpc/evm-log-walker`](../evm-log-walker) is installed with this package, but name it too if your own code imports it: pnpm does not let you import a package you did not add.
+
+## Try it offline
+
+The package ships an example that builds a report from a small made-up chain. After installing:
+
+```sh
+node node_modules/@globalmpc/dapp-stats/examples/offline.mjs
+```
+
+```
+chain 56: 2 days, 2 holders, 1 sponsored on 2026-01-03
+wrote report.json and index.html to /tmp/dapp-stats-example-…
 ```
 
 ## Quick start
 
+Save as `report.mjs`, set your token and endpoint, and run `TOKEN=0x… RPC_URL=https://… FROM_BLOCK=… node report.mjs`.
+
 ```js
 import { writeFile } from "node:fs/promises";
-import { createRpc, redactEndpoint } from "@globalmpc/evm-log-walker";
-import { computeReport, renderPage } from "@globalmpc/dapp-stats";
+import { computeReport, connectSameChain, renderPage } from "@globalmpc/dapp-stats";
 
-const url = "https://bsc-rpc.publicnode.com";
-const rpc = createRpc({ urls: [url] });
-const TOKEN = "0xYourTokenAddress";
-const CREATION_BLOCK = 0; // replace with your contract's creation block
+const { rpc } = await connectSameChain({ urls: process.env.RPC_URL }); // or a list of fallbacks
 
 const report = await computeReport({
   rpc,
-  address: TOKEN,
-  sourceLabel: redactEndpoint(url),
-  fromBlock: CREATION_BLOCK, // see "Finding a creation block" below
+  address: process.env.TOKEN,
+  fromBlock: Number(process.env.FROM_BLOCK), // your contract's creation block, see "Finding a creation block"
   fromBlockIsCreation: true,
   days: 30,
   label: "Example token",
@@ -44,7 +56,33 @@ console.log(report.days.at(-1));
 await writeFile("index.html", renderPage(report));
 ```
 
-`report.days.at(-1)` is the UTC day of `toBlock`, even when nothing happened on it; every day in `report.days` has the same shape (`DayRecord` in `src/schema.ts`). Open the written `index.html` directly from disk, or upload it anywhere a static file can be served — it embeds its own data, no network request involved.
+`report.days.at(-1)` is the UTC day of `toBlock`, even when nothing happened on it; every day in `report.days` has the same shape (`DayRecord`, in the package's type declarations). Open the written `index.html` directly from disk, or upload it anywhere a static file can be served — it embeds its own data, no network request involved.
+
+## Endpoints and keys
+
+Build the client with `connectSameChain(options)`, which takes the same options as `evm-log-walker`'s `createRpc` and returns `{ rpc, chainId }`:
+
+- **One chain.** It asks every endpoint for its chain ID first and refuses a list whose reachable endpoints disagree (failing if none answer). Unreachable endpoints are tolerated at connect time and checked when first used, so a fallback on another chain is refused before it serves data. `computeReport` rejects a client with several endpoints that was not built this way.
+- **No keys in output.** Errors name endpoints `endpoint-1`, `endpoint-2`, and the client's `urls` are stand-ins. If an endpoint repeats a key in an error, it is replaced with `[redacted]`. A key the endpoint changes first (encodes it, for example) cannot be recognised.
+
+A client from `createRpc` with a single endpoint still works, but its errors show the endpoint's origin and whatever the provider answers, so use `connectSameChain` whenever a URL holds a key.
+
+## `computeReport` options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `rpc` | `Rpc` | required | The endpoint client, see above. |
+| `address` | `` `0x…` `` | required | The ERC-20 token contract. |
+| `sourceLabel` | `string` | `endpoint-1`, … | How the report names its source, such as `"my node"`. One of the client's endpoint addresses in it is replaced with its position name; any other URL with `<url>`. |
+| `fromBlock` | `number` | the creation block | First block read. Leaving it out searches for the creation block, which needs an archive endpoint. |
+| `fromBlockIsCreation` | `boolean` | `false` | Says `fromBlock` is the creation block. Without it, an explicit `fromBlock` publishes no holder counts. |
+| `toBlock` | `number`, `"latest"`, `"safe"` or `"finalized"` | `"finalized"` | Last block read, inclusive. |
+| `days` | `number` | `30` | How many recent UTC days to publish: a whole number, 1 or more. |
+| `chunkSize` | `number` | the walker's (5,000) | Largest block span per log request. |
+| `label` | `string` | none | A name for the contract, shown on the page. |
+| `now` | `() => number` | `Date.now` | Clock in milliseconds, for tests. |
+
+It returns a `Report`: `{ package, version, generatedAt, chain: { chainId }, contract: { address, label? }, days }`.
 
 ## Command line
 
@@ -57,7 +95,7 @@ npx --package @globalmpc/dapp-stats dapp-stats 0xYourTokenAddress \
   --label "Example token"
 ```
 
-Writes `./activity/data/<latest-date>.json` (the full report) and regenerates `./activity/index.html`. Run it again later — on a schedule, or by hand — and it produces a new dated JSON file each time while the page always reflects the latest run. `DAPP_STATS_RPC` (space-separated endpoints) is the place for a keyed URL, the same way `evm-log-walker`'s `creation-block` handles it: an argument is kept in shell history and shown to other users in the process list. `--from-is-creation` says the `--from` block is the contract's creation block; without it, an explicit `--from` publishes holders as not available (see [Holders need the full history](#holders-need-the-full-history-not-just-the-lookback-window)). `--json` prints the computed report to stdout instead of the short summary. Exit codes: 0 written, 1 usage error, 2 the report could not be computed.
+Writes `./activity/data/<latest-date>.json` (the full report) and regenerates `./activity/index.html`. Run it again later — on a schedule, or by hand — and it produces a new dated JSON file each time while the page always reflects the latest run. `DAPP_STATS_RPC` (space-separated endpoints) is the place for a keyed URL, the same way `evm-log-walker`'s `creation-block` handles it: an argument is kept in shell history and shown to other users in the process list. `--from-is-creation` says the `--from` block is the contract's creation block; without it, an explicit `--from` publishes holders as not available (see [Holders need the full history](#holders-need-the-full-history-not-just-the-lookback-window)). `--json` prints the computed report to stdout instead of the short summary. Every endpoint given must serve the same chain. The report names them `endpoint-1`, `endpoint-2` (the built-in public endpoints are named by host); `--source-label <text>` sets your own name. Exit codes: 0 written, 1 usage error, 2 the report could not be computed.
 
 ### Choosing a network
 
@@ -83,13 +121,12 @@ DAPP_STATS_RPC="https://<your-endpoint>/<api-key>" dapp-stats 0xYourTokenAddress
 
 **Only EVM chains are here, and only ever will be through this table.** Popular RPC providers (dRPC included) also offer Solana, Bitcoin, Cosmos, Ton and Tron — none of those have an `eth_getLogs`/`Transfer`-event equivalent, since `evm-log-walker` reads Ethereum-style event history specifically. Adding one of those chains would mean writing a whole new data-fetching layer, not another row in this table.
 
-Calling `computeReport` directly from code always requires your own `Rpc` (there is no default at the library level, only in the CLI) — build it with `evm-log-walker`'s `createRpc`, which also accepts a bearer token or any other header on a specific endpoint without it leaking to a public fallback. `NETWORKS`, `NetworkName` and `isNetworkName` are exported too, if your own app wants the same table (to populate a network picker, for example) without reimplementing it:
+Calling `computeReport` directly from code always requires your own `Rpc` (there is no default at the library level, only in the CLI) — build it with `connectSameChain`, which, like `evm-log-walker`'s `createRpc`, also accepts a bearer token or any other header on a specific endpoint without it leaking to a public fallback. `NETWORKS`, `NetworkName` and `isNetworkName` are exported too, if your own app wants the same table (to populate a network picker, for example) without reimplementing it:
 
 ```js
-import { createRpc } from "@globalmpc/evm-log-walker";
-import { NETWORKS } from "@globalmpc/dapp-stats";
+import { connectSameChain, NETWORKS } from "@globalmpc/dapp-stats";
 
-const rpc = createRpc({
+const { rpc } = await connectSameChain({
   urls: [{ url: "https://your-archive-endpoint.example/v1", headers: { authorization: "Bearer <token>" } }],
 });
 
@@ -111,21 +148,23 @@ dapp-stats 0xYourTokenAddress --out ./activity --theme dark
 ```
 
 ```js
-import { computeReport, renderPage, DOCUMENT_THEME } from "@globalmpc/dapp-stats";
+import { readFile, writeFile } from "node:fs/promises";
+import { renderPage, DOCUMENT_THEME } from "@globalmpc/dapp-stats";
 
-const report = await computeReport({ /* ... */ });
+const report = JSON.parse(await readFile("report.json", "utf8")); // as written by the offline example, in the folder it printed
 
 // Full custom palette: anything left out falls back to DOCUMENT_THEME's value for that field.
 const html = renderPage(report, {
   theme: { ...DOCUMENT_THEME, accent: "#2e7dd1", sectionHeaderBg: "#2e7dd1" },
 });
+await writeFile("index.html", html);
 ```
 
 The CLI's `--theme` picks between three built-in presets: `document` (the default, above), `dark` and `light`. A fully custom per-field palette (any CSS color value, for `background`, `surface`, `border`, `text`, `textMuted`, `accent`, `onAccent`, `pairHighlight`, `sectionHeaderBg`, `sectionHeaderText`, `colorScheme`) is a library-level option via `renderPage`'s second argument, since that's a lot of ground to cover with flags. The color values are inlined as CSS custom properties, so a custom theme costs nothing at read time — no stylesheet fetch, no build step. Printing keeps whichever theme is active — including its header-bar color — and only forces the page background and body text to a print-safe light/dark pairing, so `document` prints exactly as it looks on screen.
 
 ## What "source and block range" means here
 
-Every `DayRecord` in a report carries one `source` (`{ rpc, methods }`) and one `blockRange` (`{ fromBlock, toBlock }`) for the figures computed from that day's own logs — `transactions`, `activeWallets` and `gas`. They are not repeated per field: all of a day's figures come from the same calls, so nesting the same source under every number would just be noise. URLs in `source.rpc` are always origins: `computeReport` cuts every URL inside `sourceLabel` down to its scheme, host and port before writing it, so a keyed endpoint can't reach the published files even if a caller passes the full URL, or several URLs in one string. A plain name such as `"my node"` is kept as given. The CLI lists every endpoint it was given (`--rpc` flags, `DAPP_STATS_RPC` or `--network`'s fallbacks), comma separated, because the client fails over between them call by call and any of them may have answered part of a run. `holders` is different: it is a *cumulative* count since the contract's creation, so it carries its own `holdersAsOfBlock` instead — the last block whose transfers have been folded into the running balance, which on a day with zero activity is the previous day's block, not a fabricated range for a day nothing happened in. A day with no logs reports `blockRange: null` rather than a made-up span.
+Every `DayRecord` in a report carries one `source` (`{ rpc, methods }`) and one `blockRange` (`{ fromBlock, toBlock }`) for the figures computed from that day's own logs — `transactions`, `activeWallets` and `gas`. They are not repeated per field: all of a day's figures come from the same calls, so nesting the same source under every number would just be noise. `source.rpc` never holds a URL: endpoints are named by position (`endpoint-1`), or by the plain name you give (a URL in it that is not one of the endpoints becomes `<url>`), because a provider key can sit anywhere in an address. With fallbacks, every endpoint is listed, comma separated, because the client fails over between them call by call and any of them may have answered part of a run. `holders` is different: it is a *cumulative* count since the contract's creation, so it carries its own `holdersAsOfBlock` instead — the last block whose transfers have been folded into the running balance, which on a day with zero activity is the previous day's block, not a fabricated range for a day nothing happened in. A day with no logs reports `blockRange: null` rather than a made-up span.
 
 Percentages (`return7d`, `return30d`, the page's rendered rates) are always floored, never rounded up, and `return7d`/`return30d` are `null` — not `0` — on a day the report does not yet have enough preceding history to answer for (typically the first week or month after a contract's creation, or after `--from` cuts the walk short of true genesis).
 
@@ -156,7 +195,8 @@ A transaction is classified as **sponsored** when its gas price (the receipt's `
 
 | Function | Purpose |
 |---|---|
-| `computeReport(options)` | Reads every `Transfer` log for a contract and returns a `Report`. See the option reference in `src/report.ts`'s doc comment. |
+| `computeReport(options)` | Reads every `Transfer` log for a contract and returns a `Report`. See [options](#computereport-options). |
+| `connectSameChain(options)` | `{ rpc, chainId }`: an `Rpc` whose endpoints are checked to serve one chain, with keys kept out of errors. See [Endpoints and keys](#endpoints-and-keys). |
 | `renderPage(report, options?)` | A `Report` as one self-contained HTML string: no external requests, no CDN, no runtime dependency. `options.theme` overrides any field of `DEFAULT_THEME`. |
 | `NETWORKS`, `NetworkName`, `isNetworkName`, `listNetworks`, `DEFAULT_NETWORK` | The CLI's `--network` table, for an app that wants the same list (e.g. a network picker) without reimplementing it. |
 | `DOCUMENT_THEME` (= `DEFAULT_THEME`), `DARK_THEME`, `LIGHT_THEME`, `resolveTheme`, `PageTheme` | The three built-in page themes and the type a custom one implements. |
@@ -166,7 +206,7 @@ A transaction is classified as **sponsored** when its gas price (the receipt's `
 | `computeReturnRate(days, windowDays)` | Fraction of each day's wallets also seen in the preceding `windowDays` days; `null` before there is a full window of history. |
 | `splitGas`, `countTransactions`, `activeWalletSet` | The remaining per-day building blocks `computeReport` composes. |
 
-Every function takes the `Rpc` object `@globalmpc/evm-log-walker`'s `createRpc` returns.
+Functions that read the chain take an `Rpc`, from `connectSameChain` or `@globalmpc/evm-log-walker`'s `createRpc`.
 
 ## Errors
 
@@ -174,8 +214,9 @@ Every function takes the `Rpc` object `@globalmpc/evm-log-walker`'s `createRpc` 
 
 | Code | Meaning |
 |---|---|
-| `E_INVALID_ARGUMENT` | A caller-supplied argument is not usable. |
+| `E_INVALID_ARGUMENT` | A caller-supplied argument is not usable: a bad `days`, endpoints on different chains, or fallback endpoints not built with `connectSameChain`. |
 | `E_MALFORMED_TRANSFER` | A log shaped like a `Transfer` event did not decode. |
+| `E_UNSUPPORTED_CONTRACT` | The contract emits a four-topic `Transfer`, as ERC-721 (non-fungible token) contracts do. Only ERC-20 tokens are supported. |
 | `E_MALFORMED_TX` | A transaction or receipt the endpoint returned is missing a field this package needs. |
 
 ## What it does not do
@@ -191,7 +232,8 @@ Every function takes the `Rpc` object `@globalmpc/evm-log-walker`'s `createRpc` 
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm --filter @globalmpc/dapp-stats check   # typecheck, tests, build
+pnpm --filter @globalmpc/dapp-stats check      # typecheck, tests, build
+pnpm --filter @globalmpc/dapp-stats coverage   # how much of the code the tests run
 ```
 
 Tests run against an in-memory chain fixture (`test/fake-chain.ts`) with hand-computed expected results; nothing in the test suite touches the network.

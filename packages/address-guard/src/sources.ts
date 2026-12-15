@@ -1,4 +1,5 @@
 import { resolveBlock, walkLogs, type BlockTag, type Rpc } from "@globalmpc/evm-log-walker";
+import { assertSingleChain, chainIdOf } from "./chain.js";
 import { forEachConcurrently } from "./concurrency.js";
 import { GuardError } from "./errors.js";
 import { addressToTopic, checkedAddress, isAddress, normalizeAddress, type Address, type Hex } from "./hex.js";
@@ -80,6 +81,8 @@ export interface RpcLogSourceOptions {
    * can tell the two sequences apart instead of seeing one interleaved counter.
    */
   onCheckpoint?: (checkpoint: {
+    /** First block of the range being walked, after any `maxBlocks` clamp. */
+    fromBlock: number;
     nextBlock: number;
     toBlock: number;
     phase: "outgoing" | "incoming";
@@ -102,6 +105,9 @@ export interface RpcLogSourceOptions {
  * that came back is a log from a transaction that succeeded. No receipt fetch is needed.
  *
  * Native-coin sends are not read: they produce no log. See the README's limitations.
+ *
+ * Every answer names the chain it was read from in `SourceInfo.chainId`. An `Rpc` with more than
+ * one endpoint must come from `connectSameChain`; any other is refused with `E_INVALID_ARGUMENT`.
  */
 export function rpcLogSource(rpc: Rpc, options: RpcLogSourceOptions): HistorySource {
   // `options?.` rather than `options.`: the type makes this unreachable, but a JavaScript caller
@@ -113,6 +119,7 @@ export function rpcLogSource(rpc: Rpc, options: RpcLogSourceOptions): HistorySou
         "Transfer(owner, anyone, value) without moving a token, so an unfiltered read cannot establish trust",
     );
   }
+  assertSingleChain(rpc);
   const tokens = options.tokens.map((token) => checkedAddress(token, "token"));
   const maxBlocks = options.maxBlocks ?? DEFAULT_MAX_BLOCKS;
   if (!Number.isInteger(maxBlocks) || maxBlocks < 1) {
@@ -122,6 +129,7 @@ export function rpcLogSource(rpc: Rpc, options: RpcLogSourceOptions): HistorySou
   return {
     async fetch(ownerInput: Address, range?: BlockRange): Promise<History> {
       const owner = checkedAddress(ownerInput, "owner");
+      const chainId = await chainIdOf(rpc);
       const toBlock = await resolveBlock(rpc, range?.toBlock ?? options.toBlock ?? "finalized");
       const requestedFrom = range?.fromBlock ?? 0;
       if (!Number.isInteger(requestedFrom) || requestedFrom < 0) {
@@ -138,6 +146,7 @@ export function rpcLogSource(rpc: Rpc, options: RpcLogSourceOptions): HistorySou
       // echoed query range against the requested range -- always equal, so always satisfied.
       const source: SourceInfo = {
         kind: "rpc",
+        chainId,
         endpoint: endpoints[0] ?? "",
         endpoints,
         fromBlock,
@@ -296,7 +305,7 @@ async function walk(
     // The phase is added here: the walker's own checkpoint cannot know which of the two filtered
     // walks produced it, and a caller seeing one interleaved counter could not either.
     ...(report !== undefined
-      ? { onCheckpoint: (checkpoint: { nextBlock: number; toBlock: number }) => report({ ...checkpoint, phase }) }
+      ? { onCheckpoint: (checkpoint: { nextBlock: number; toBlock: number }) => report({ ...checkpoint, fromBlock, phase }) }
       : {}),
   });
   for (;;) {

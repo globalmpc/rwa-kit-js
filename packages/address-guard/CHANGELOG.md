@@ -6,8 +6,35 @@ All notable changes to `@globalmpc/address-guard` are recorded here. The format 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+### Breaking
+
+- **A client with fallback endpoints must come from `connectSameChain`.** `rpcLogSource` refuses
+  any other with `E_INVALID_ARGUMENT`. A single endpoint made with `createRpc` works as before.
+- The CLI asks every `--rpc` endpoint for its chain ID before reading, so each one must answer.
+  Endpoints on different chains end the run with exit code 1 and no verdict.
+
+### Fixed
+
+- A fallback endpoint on another chain was read without any error, so a verdict could rest on the
+  wrong chain's history.
+- `payouts` accepts the lists `@globalmpc/transfer-ledger` accepts: quoted values, and a header with
+  `recipient` and `amount` in any order, such as `round,recipient,amount`. When such a header also
+  starts with `address` or `to`, the `recipient` column is checked, as it is the one the ledger pays.
+- README: the install line names `@globalmpc/evm-log-walker`, which the example imports and pnpm did
+  not provide; `indexerThenRpc` takes no options and the options of `rpcLogSource` are required;
+  the sample output is real; the missing exports and the error codes are listed.
+
 ### Added
 
+- `connectSameChain`, and `SourceInfo.chainId`, shown in the text summary and in `--json`. Its error
+  masks keys sent in request headers as well as in URLs, and names the endpoint by position only,
+  never by its host, which can be the key; `secretsFromHeaders` is exported.
+- CLI: `--max-blocks`, progress of a long read on stderr, and a warning when `--from-block` falls
+  outside the window.
+- `onCheckpoint` also reports `fromBlock`.
+- `examples/offline.mjs`, a runnable example that needs no endpoint.
 - **Review for trusted look-alike pairs.** New `review` verdict, exit code 15: stronger protection
   for addresses you already trust. When two addresses you have really paid share both ends,
   `assessRecipient` now holds both for a quick manual check instead of clearing them, in case an
@@ -102,5 +129,6 @@ All notable changes to `@globalmpc/address-guard` are recorded here. The format 
   `evidenceTruncated` when the cap applies.
 
 [Unreleased]: https://github.com/globalmpc/rwa-kit-js/commits/main
+[0.2.0]: https://www.npmjs.com/package/@globalmpc/address-guard/v/0.2.0
 [0.1.1]: https://www.npmjs.com/package/@globalmpc/address-guard/v/0.1.1
 [0.1.0]: https://www.npmjs.com/package/@globalmpc/address-guard/v/0.1.0

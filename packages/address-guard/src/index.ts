@@ -43,5 +43,6 @@ export {
   rpcLogSource,
   type RpcLogSourceOptions,
 } from "./sources.js";
+export { connectSameChain } from "./chain.js";
 export { parsePayoutCsv, type PayoutRow } from "./payouts.js";
-export { redactSecrets, secretsFromEndpoints } from "./redact.js";
+export { redactSecrets, secretsFromEndpoints, secretsFromHeaders } from "./redact.js";

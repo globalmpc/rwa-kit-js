@@ -1,16 +1,17 @@
 import {
-  collectLogs,
   createBlockTimestampCache,
   findCreationBlock,
-  fromQuantity,
   groupByUtcDay,
-  redactEndpoint,
   resolveBlock,
   utcDay,
+  walkLogs,
   type BlockTag,
   type Hex,
+  type Log,
   type Rpc,
 } from "@globalmpc/evm-log-walker";
+import { assertSingleChain, maskError, publishableLabel, readChainId } from "./endpoints.js";
+import { StatsError } from "./errors.js";
 import { utcDateRange } from "./format.js";
 import { computeHolderCounts } from "./metrics/holders.js";
 import { splitGas } from "./metrics/gas.js";
@@ -29,18 +30,17 @@ const PACKAGE_VERSION = "0.1.1";
 // published day.
 const RETENTION_LOOKBACK_DAYS = 30;
 
-// Anything shaped like `scheme://...` inside a label, up to whitespace or a comma.
-const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s,]+/gi;
 
 export interface ReportOptions {
+  /** The endpoint client. With fallback endpoints it must come from `connectSameChain`. */
   rpc: Rpc;
   address: Hex;
   /**
-   * How the endpoint (or endpoints) are named in the report. Every URL inside it is cut to its
-   * origin before it is written, so a keyed URL never reaches the output, including one of several
-   * listed together; plain text such as `"my node"` is kept as given.
+   * How the endpoint (or endpoints) are named in the report. Default: by position, `"endpoint-1"`.
+   * Plain text such as `"my node"` is kept as given. Every URL inside it is replaced by a position
+   * name, because a keyed provider can put the key anywhere in the address, the subdomain included.
    */
-  sourceLabel: string;
+  sourceLabel?: string;
   /** First block of the walk. Defaults to the contract's creation block, which needs an archive endpoint. */
   fromBlock?: number;
   /**
@@ -55,7 +55,7 @@ export interface ReportOptions {
   fromBlockIsCreation?: boolean;
   /** Last block, inclusive, or a tag resolved once at the start. Default `"finalized"`. */
   toBlock?: number | BlockTag;
-  /** How many of the most recent UTC days to publish. Default 30. The walk always starts at `fromBlock`. */
+  /** How many of the most recent UTC days to publish: a whole number, 1 or more. Default 30. The walk always starts at `fromBlock`. */
   days?: number;
   /** Largest block span per `eth_getLogs` call, passed through to `evm-log-walker`. */
   chunkSize?: number;
@@ -80,19 +80,33 @@ export interface ReportOptions {
  *
  * Days run from the first day with a `Transfer` log to the UTC day of `toBlock`, so quiet recent
  * days are published as empty days rather than dropped.
+ *
+ * With a client from `connectSameChain`, an error it throws has the endpoints' keys masked and
+ * carries no cause, even when the walker quotes a value an endpoint sent in a successful answer.
  */
 export async function computeReport(options: ReportOptions): Promise<Report> {
+  try {
+    return await buildReport(options);
+  } catch (error) {
+    throw maskError(options.rpc, error);
+  }
+}
+
+async function buildReport(options: ReportOptions): Promise<Report> {
   const { rpc } = options;
+  const windowDays = options.days ?? 30;
+  if (!Number.isSafeInteger(windowDays) || windowDays < 1) {
+    throw new StatsError("E_INVALID_ARGUMENT", `days must be a whole number, 1 or more, got ${String(windowDays)}`);
+  }
+  assertSingleChain(rpc);
+  const chainId = await readChainId(rpc);
   const toBlock = await resolveBlock(rpc, options.toBlock ?? "finalized");
   const fromBlock = options.fromBlock ?? (await findCreationBlock(rpc, options.address)).blockNumber;
   const startsAtCreation = options.fromBlock === undefined || options.fromBlockIsCreation === true;
-  const sourceLabel = options.sourceLabel.replace(URL_IN_TEXT, (url) => redactEndpoint(url));
-  const chainId = fromQuantity(await rpc.call<unknown>("eth_chainId", []));
+  const sourceLabel = publishableLabel(rpc, options.sourceLabel ?? rpc.urls.map((_, index) => `endpoint-${index + 1}`).join(", "));
 
-  const { logs } = await collectLogs({
-    rpc,
+  const logs = await collectTransfers(rpc, {
     address: options.address,
-    topics: [TRANSFER_TOPIC],
     fromBlock,
     toBlock,
     ...(options.chunkSize !== undefined ? { chunkSize: options.chunkSize } : {}),
@@ -117,7 +131,6 @@ export async function computeReport(options: ReportOptions): Promise<Report> {
 
   // Receipts are only needed for the published days and the window retention looks back over;
   // holders come from the logs alone.
-  const windowDays = options.days ?? 30;
   const computedDates = allDates.slice(-(windowDays + RETENTION_LOOKBACK_DAYS));
   const txSummaries = await fetchTransactionSummaries(
     rpc,
@@ -152,6 +165,30 @@ export async function computeReport(options: ReportOptions): Promise<Report> {
     contract: options.label !== undefined ? { address: options.address, label: options.label } : { address: options.address },
     days: days.slice(-windowDays),
   };
+}
+
+/**
+ * Every `Transfer` log in the range. Stops at the first batch holding a four-topic one, so a
+ * contract this package cannot read fails then, not after the whole history has been walked.
+ */
+async function collectTransfers(
+  rpc: Rpc,
+  range: { address: Hex; fromBlock: number; toBlock: number; chunkSize?: number },
+): Promise<Log[]> {
+  const logs: Log[] = [];
+  for await (const batch of walkLogs({ rpc, topics: [TRANSFER_TOPIC], ...range })) {
+    for (const log of batch.logs) {
+      if (log.topics.length === 4 && log.topics[0]?.toLowerCase() === TRANSFER_TOPIC) {
+        throw new StatsError(
+          "E_UNSUPPORTED_CONTRACT",
+          `${range.address} emits a four-topic Transfer event, as ERC-721 (NFT) contracts do; this package reads ERC-20 tokens only ` +
+            `(first seen in ${log.transactionHash}#${log.logIndex})`,
+        );
+      }
+      logs.push(log);
+    }
+  }
+  return logs;
 }
 
 function hashesOf(logsByDay: DayLogs, date: string): Hex[] {

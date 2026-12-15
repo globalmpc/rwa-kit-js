@@ -15,7 +15,7 @@ export interface TrustedRecipientOptions {
 /**
  * The recipients the owner has really sent to, in first-seen order, lower-cased and deduplicated.
  *
- * An event counts only when all four hold:
+ * An event counts only when all five hold:
  *
  * 1. `direction === "out"` — money left the owner.
  * 2. `success === true` — a reverted transaction moved nothing.

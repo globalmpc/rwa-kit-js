@@ -3,12 +3,16 @@ import { MAX_DECIMALS } from "./amount.js";
 import { BalanceReplay, sortHolders, sumBalances, type Holder } from "./balances.js";
 import { forEachConcurrently } from "./concurrency.js";
 import { SnapshotError } from "./errors.js";
+import { hasMulticall, readBalanceBatch } from "./multicall.js";
 import { addressWord, blockQuantity, hexToBigInt, type Address } from "./hex.js";
 import { decodeTransfer, isErc20Transfer, TRANSFER_TOPIC, type Transfer } from "./transfers.js";
 
 /** `eth_call`s and `eth_getCode`s in flight at once. Enough to be quick, few enough for a public endpoint. */
 const CONCURRENCY = 8;
 
+/** Holders per Multicall3 call, and how many such calls run at once. */
+const BATCH_SIZE = 100;
+const BATCH_CONCURRENCY = 4;
 
 const SELECTOR = {
   balanceOf: "0x70a08231",
@@ -26,12 +30,28 @@ export interface FetchTransfersOptions {
   onProgress?: (progress: { toBlock: number; transfers: number }) => void;
 }
 
+export interface ReplayFromChainOptions extends FetchTransfersOptions {
+  /** Continue an earlier replay from `fromBlock`: its balances and count up to the block before. */
+  resume?: { holders: readonly Holder[]; transfers: number };
+  /**
+   * Called after each batch has been applied. `holders()` returns the balances at that batch; it is
+   * a function because listing them after every batch of a large token would cost more than
+   * reading. It throws `E_INVALID_ARGUMENT` once a later batch has been applied, because it would
+   * pair this batch's `nextBlock` with newer balances.
+   */
+  onBatch?: (state: { nextBlock: number; transfers: number; holders: () => Holder[] }) => void | Promise<void>;
+}
+
 /**
  * Yields the token's ERC-20 `Transfer`s one walker batch at a time, in chain order, through
  * `evm-log-walker`'s adaptive `eth_getLogs` walk. Reorged logs (`removed: true`) are dropped, and
  * so are four-topic ERC-721 `Transfer`s, which share the event signature.
  */
 export async function* streamTransfers(rpc: Rpc, options: FetchTransfersOptions): AsyncGenerator<Transfer[], void, undefined> {
+  for await (const batch of walkTransfers(rpc, options)) yield batch.transfers;
+}
+
+async function* walkTransfers(rpc: Rpc, options: FetchTransfersOptions): AsyncGenerator<{ toBlock: number; transfers: Transfer[] }, void, undefined> {
   let read = 0;
   const walk = walkLogs({
     rpc,
@@ -43,7 +63,7 @@ export async function* streamTransfers(rpc: Rpc, options: FetchTransfersOptions)
   for await (const batch of walk) {
     const transfers = batch.logs.filter((log) => !log.removed && isErc20Transfer(log)).map(decodeTransfer);
     read += transfers.length;
-    yield transfers;
+    yield { toBlock: batch.toBlock, transfers };
     options.onProgress?.({ toBlock: batch.toBlock, transfers: read });
   }
 }
@@ -63,9 +83,29 @@ export async function fetchTransfers(rpc: Rpc, options: FetchTransfersOptions): 
  * Replays the token's history into balances at `toBlock` as it is read: each batch is applied and
  * dropped, so memory grows with the number of holders, not the number of transfers.
  */
-export async function replayFromChain(rpc: Rpc, options: FetchTransfersOptions): Promise<{ holders: Holder[]; transfers: number }> {
-  const replay = new BalanceReplay({ atBlock: options.toBlock });
-  for await (const batch of streamTransfers(rpc, options)) replay.apply(batch);
+export async function replayFromChain(rpc: Rpc, options: ReplayFromChainOptions): Promise<{ holders: Holder[]; transfers: number }> {
+  const { resume } = options;
+  const replay = new BalanceReplay({
+    atBlock: options.toBlock,
+    ...(resume !== undefined
+      ? { resume: { holders: resume.holders, applied: resume.transfers, throughBlock: options.fromBlock - 1 } }
+      : {}),
+  });
+  // Progress counts every transfer applied, those of the resumed run included, as the checkpoint does.
+  const { onProgress, ...walk } = options;
+  let batches = 0;
+  for await (const batch of walkTransfers(rpc, walk)) {
+    replay.apply(batch.transfers);
+    const at = ++batches;
+    const holders = (): Holder[] => {
+      if (at !== batches) {
+        throw new SnapshotError("E_INVALID_ARGUMENT", "the checkpoint was built after a later batch was applied; build it before the next batch");
+      }
+      return replay.holders();
+    };
+    await options.onBatch?.({ nextBlock: batch.toBlock + 1, transfers: replay.applied, holders });
+    onProgress?.({ toBlock: batch.toBlock, transfers: replay.applied });
+  }
   return { holders: replay.holders(), transfers: replay.applied };
 }
 
@@ -137,6 +177,30 @@ export interface VerifyOptions {
    * unsampled wallets without an event leaves `totalSupply` unchanged.
    */
   sample?: number | "all";
+  /**
+   * Balances read per Multicall3 call, where Multicall3 had code at `block`. Default 100; 1 reads
+   * each balance with its own call. Every chosen holder is checked either way.
+   */
+  batchSize?: number;
+  /** Called as balances are checked. */
+  onProgress?: (progress: { checked: number; total: number }) => void;
+}
+
+/**
+ * Throws `E_INVALID_ARGUMENT` for a `sample` or `batchSize` the balance check would refuse, so a
+ * caller can refuse them before a long replay rather than after it.
+ */
+export function assertCheckOptions(options: { sample?: number | "all"; batchSize?: number }): void {
+  const { sample, batchSize } = options;
+  if (sample !== undefined && sample !== "all" && (!Number.isSafeInteger(sample) || sample < 1)) {
+    throw new SnapshotError(
+      "E_INVALID_ARGUMENT",
+      `sample must be a positive integer or "all", got ${String(sample)}: totalSupply alone cannot see balances moved without an event`,
+    );
+  }
+  if (batchSize !== undefined && (!Number.isSafeInteger(batchSize) || batchSize < 1)) {
+    throw new SnapshotError("E_INVALID_ARGUMENT", `batchSize must be a positive integer, got ${String(batchSize)}`);
+  }
 }
 
 /**
@@ -154,23 +218,32 @@ export interface VerifyOptions {
  * node). Without one, the endpoint's error reaches the caller unchanged.
  */
 export async function verifyBalances(rpc: Rpc, options: VerifyOptions): Promise<Verification> {
+  assertCheckOptions(options);
   const sample = options.sample ?? "all";
-  if (sample !== "all" && (!Number.isSafeInteger(sample) || sample < 1)) {
-    throw new SnapshotError(
-      "E_INVALID_ARGUMENT",
-      `sample must be a positive integer or "all", got ${String(sample)}: totalSupply alone cannot see balances moved without an event`,
-    );
-  }
+  const batchSize = options.batchSize ?? BATCH_SIZE;
   const holders = sortHolders([...options.holders]);
   const chosen = sample === "all" ? holders : sampleHolders(holders, sample);
   const totalSupply = await readTotalSupply(rpc, options.token, options.block);
   const replayedSupply = sumBalances(holders);
 
   const mismatches: BalanceMismatch[] = [];
-  await forEachConcurrently(chosen, CONCURRENCY, async (holder) => {
-    const onChain = await readBalance(rpc, options.token, holder.address, options.block);
+  let checked = 0;
+  const compare = (holder: Holder, onChain: bigint): void => {
     if (onChain !== holder.balance) mismatches.push({ address: holder.address, replayed: holder.balance, onChain });
-  });
+    checked += 1;
+    options.onProgress?.({ checked, total: chosen.length });
+  };
+  const readOne = (holder: Address) => readBalance(rpc, options.token, holder, options.block);
+  if (batchSize > 1 && chosen.length > 1 && (await hasMulticall(rpc, options.block))) {
+    const batches: Holder[][] = [];
+    for (let start = 0; start < chosen.length; start += batchSize) batches.push(chosen.slice(start, start + batchSize));
+    await forEachConcurrently(batches, BATCH_CONCURRENCY, async (batch) => {
+      const balances = await readBalanceBatch(rpc, options.token, batch.map((holder) => holder.address), options.block, readOne);
+      batch.forEach((holder, index) => compare(holder, balances[index] as bigint));
+    });
+  } else {
+    await forEachConcurrently(chosen, CONCURRENCY, async (holder) => compare(holder, await readOne(holder.address)));
+  }
   mismatches.sort((a, b) => (a.address < b.address ? -1 : 1));
   return {
     verified: totalSupply === replayedSupply && mismatches.length === 0,

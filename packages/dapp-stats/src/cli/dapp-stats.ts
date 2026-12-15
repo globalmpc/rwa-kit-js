@@ -2,10 +2,12 @@ import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { createRpc, redactEndpoint, WalkerError, type BlockTag } from "@globalmpc/evm-log-walker";
+import { createRpc, WalkerError, type BlockTag } from "@globalmpc/evm-log-walker";
+import { connectSameChain } from "../endpoints.js";
 import { StatsError } from "../errors.js";
 import { isAddress, type Hex } from "../hex.js";
 import { renderPage } from "../page/render.js";
+import { createSecretMask, maskUrls } from "../redact.js";
 import { DOCUMENT_THEME, DARK_THEME, LIGHT_THEME, type PageTheme } from "../page/theme.js";
 import { computeReport } from "../report.js";
 import { DEFAULT_NETWORK, isNetworkName, listNetworks, NETWORKS, type NetworkName } from "./networks.js";
@@ -51,7 +53,11 @@ recent UTC days are published.
 
 Options:
   --rpc <url>        JSON-RPC endpoint; repeat to add fallbacks. Takes
-                      precedence over --network and ${ENDPOINT_VARIABLE}
+                      precedence over --network and ${ENDPOINT_VARIABLE}.
+                      All must serve the same chain
+  --source-label <text>
+                      how the report names its source. Default: endpoint-1,
+                      endpoint-2, or the host names of --network's endpoints
   --network <name>   a known chain's public endpoints, used when --rpc and
                       ${ENDPOINT_VARIABLE} are both absent (default: ${DEFAULT_NETWORK}).
                       One of: ${listNetworks().join(", ")}.
@@ -79,7 +85,7 @@ Environment:
 /** Exit codes: 0 written, 1 usage error, 2 the report could not be computed. */
 export async function runDappStats(argv: readonly string[], io: CliIo): Promise<number> {
   let parsed: ParsedCli;
-  let rpc: ReturnType<typeof createRpc>;
+  let rpcOptions: Parameters<typeof createRpc>[0];
   try {
     const result = parseCli(argv, io.env ?? {});
     if (result === "help") {
@@ -94,23 +100,30 @@ export async function runDappStats(argv: readonly string[], io: CliIo): Promise<
           `and do not serve archive history. Pass --rpc or set ${ENDPOINT_VARIABLE} for your own.`,
       );
     }
-    const rpcOptions: Parameters<typeof createRpc>[0] = { urls: parsed.rpc };
-    if (io.fetch) rpcOptions.fetch = io.fetch;
-    rpc = createRpc(rpcOptions);
+    rpcOptions = { urls: parsed.rpc, ...(io.fetch ? { fetch: io.fetch } : {}) };
+    createRpc(rpcOptions); // a bad URL is a usage error
   } catch (error) {
-    io.stderr(error instanceof Error ? error.message : String(error));
+    // The arguments could not be read, so which of them holds a key is unknown: show no URL at all.
+    io.stderr(maskUrls(error instanceof Error ? error.message : String(error)));
     io.stderr("");
     io.stderr(USAGE);
     return 1;
   }
 
+  const secrets = createSecretMask(parsed.usingDefaultRpc ? [] : parsed.rpc.map((url) => ({ url })));
+  const mask = (error: unknown) => maskUrls(secrets(error instanceof Error ? error.message : String(error)));
+
   try {
+    const { rpc } = await connectSameChain(rpcOptions);
+    // The built-in endpoints are public, so their host names say more than a position and hold no key.
+    const defaultLabel = parsed.usingDefaultRpc ? parsed.rpc.map((url) => new URL(url).host).join(", ") : undefined;
+    const sourceLabel = parsed.sourceLabel ?? defaultLabel;
     const report = await computeReport({
       rpc,
       address: parsed.address,
-      // Every configured endpoint: the client fails over per call, so any of them may have served
-      // part of the data, and naming only the first would claim a source that may not be true.
-      sourceLabel: [...new Set(parsed.rpc.map(redactEndpoint))].join(", "),
+      // Without a label, every configured endpoint is named by position: the client fails over per
+      // call, so any of them may have served part of the data.
+      ...(sourceLabel !== undefined ? { sourceLabel } : {}),
       days: parsed.days,
       ...(parsed.from !== undefined ? { fromBlock: parsed.from, fromBlockIsCreation: parsed.fromIsCreation } : {}),
       ...(parsed.to !== undefined ? { toBlock: parsed.to } : {}),
@@ -148,9 +161,9 @@ export async function runDappStats(argv: readonly string[], io: CliIo): Promise<
     return 0;
   } catch (error) {
     if (error instanceof StatsError || error instanceof WalkerError) {
-      io.stderr(`${error.code}: ${error.message}`);
+      io.stderr(`${error.code}: ${mask(error)}`);
     } else {
-      io.stderr(error instanceof Error ? error.message : String(error));
+      io.stderr(mask(error));
     }
     return 2;
   }
@@ -189,6 +202,7 @@ interface ParsedCli {
   fromIsCreation: boolean;
   to?: number | BlockTag;
   label?: string;
+  sourceLabel?: string;
 }
 
 function parseCli(argv: readonly string[], env: Record<string, string | undefined>): ParsedCli | "help" {
@@ -204,6 +218,7 @@ function parseCli(argv: readonly string[], env: Record<string, string | undefine
       "from-is-creation": { type: "boolean" },
       to: { type: "string" },
       label: { type: "string" },
+      "source-label": { type: "string" },
       theme: { type: "string" },
       json: { type: "boolean" },
       open: { type: "boolean" },
@@ -215,13 +230,13 @@ function parseCli(argv: readonly string[], env: Record<string, string | undefine
   if (values.help === true) return "help";
   const [address, ...extra] = positionals;
   if (address === undefined) throw new Error("missing <address>");
-  if (extra.length > 0) throw new Error(`unexpected argument: ${extra[0]}`);
-  if (!isAddress(address)) throw new Error(`${address} is not a 20-byte hex address`);
+  if (extra.length > 0) throw new Error("unexpected positional argument");
+  if (!isAddress(address)) throw new Error("<address> is not a 20-byte hex address");
   if (values.out === undefined) throw new Error("missing --out <dir>");
 
   const network = values.network ?? DEFAULT_NETWORK;
   if (!isNetworkName(network)) {
-    throw new Error(`--network must be one of: ${listNetworks().join(", ")} (got ${network})`);
+    throw new Error(`--network must be one of: ${listNetworks().join(", ")}`);
   }
   const testnet = values.testnet === true;
   const { urls: rpc, usedDefault: usingDefaultRpc } = resolveEndpoints(values.rpc, env[ENDPOINT_VARIABLE], network, testnet);
@@ -230,7 +245,7 @@ function parseCli(argv: readonly string[], env: Record<string, string | undefine
   const themeName = values.theme ?? DEFAULT_THEME_NAME;
   const theme = THEME_PRESETS[themeName];
   if (theme === undefined) {
-    throw new Error(`--theme must be one of: ${Object.keys(THEME_PRESETS).join(", ")} (got ${themeName})`);
+    throw new Error(`--theme must be one of: ${Object.keys(THEME_PRESETS).join(", ")}`);
   }
 
   const result: ParsedCli = {
@@ -252,6 +267,7 @@ function parseCli(argv: readonly string[], env: Record<string, string | undefine
     result.to = values.to === "latest" || values.to === "finalized" || values.to === "safe" ? values.to : parseBlock(values.to, "--to");
   }
   if (values.label !== undefined) result.label = values.label;
+  if (values["source-label"] !== undefined) result.sourceLabel = values["source-label"];
   return result;
 }
 
@@ -274,13 +290,14 @@ function resolveEndpoints(
 }
 
 function parseBlock(value: string, flag: string): number {
-  if (!/^\d+$/.test(value)) throw new Error(`${flag} expects a block number, got ${value}`);
+  if (!/^\d+$/.test(value)) throw new Error(`${flag} expects a block number`);
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed)) throw new Error(`${flag} is too large`);
   return parsed;
 }
 
 function parsePositiveInt(value: string, flag: string): number {
-  if (!/^\d+$/.test(value) || Number(value) < 1) throw new Error(`${flag} expects a positive integer, got ${value}`);
+  // Safe integers only, so a value too large to count with is a usage error before any endpoint is asked.
+  if (!/^\d+$/.test(value) || Number(value) < 1 || !Number.isSafeInteger(Number(value))) throw new Error(`${flag} expects a positive integer`);
   return Number(value);
 }

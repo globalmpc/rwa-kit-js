@@ -10,16 +10,24 @@ copy the destination from that history, check that it "starts 0xabcd and ends ab
 attacker instead.
 
 This package derives your trusted recipients from your own outgoing sends, flags any destination
-that imitates one of them, and verifies EIP-55 checksums. It is a library and a CLI, runs offline
-once the history is in hand, and exits non-zero in CI.
+that imitates one of them, and verifies EIP-55 checksums. It is a library and a CLI (command-line
+interface). The checks themselves run offline once the history is in hand; reading the history needs
+an RPC (Remote Procedure Call) endpoint you supply. The CLI exits non-zero on a bad destination, so
+it can gate a CI (Continuous Integration) job.
 
 ### How it works
 
 ![Animated walkthrough: seven steps showing the look-alike attack, reading your history, the five rules for a real send, comparing address ends, verdict order, gating a payout file, and what a verdict does not say](doc/how-it-works.gif)
 
+Requires Node.js 22.14 or newer.
+
 ```sh
-npm install @globalmpc/address-guard
+npm install @globalmpc/address-guard @globalmpc/evm-log-walker
+# or: pnpm add @globalmpc/address-guard @globalmpc/evm-log-walker
 ```
+
+`@globalmpc/evm-log-walker` supplies the RPC client the examples create. Install it by name: pnpm
+does not let your code import a package you only have through another one.
 
 ## Security note: what "trusted" means
 
@@ -51,8 +59,41 @@ const trusted = deriveTrustedRecipients(events);
 
 const verdict = assessRecipient("0x…candidate", { trusted, source: provenance });
 console.log(verdict.verdict, verdict.reasons);
-// "lookalike" [ 'shares 0xabcd…abcd with a trusted recipient but differs in the middle' ]
 ```
+
+To see it work without an endpoint, run [`examples/offline.mjs`](examples/offline.mjs), which ships
+with the package and reads a made-up history:
+
+```sh
+node node_modules/@globalmpc/address-guard/examples/offline.mjs
+```
+
+```text
+trusted 0xabcd00000000000000000000000000000000abcd
+  - no EIP-55 checksum to verify: the address is all lower case
+  - the owner has really sent to this address before
+lookalike 0xabcd11111111111111111111111111111111abcd
+  - no EIP-55 checksum to verify: the address is all lower case
+  - shares 0xabcd…abcd with 1 recipient(s) the owner has really paid, but differs in the middle
+source: chain 56, endpoint-1, blocks 0-1000
+```
+
+### More than one endpoint
+
+Give fallbacks to `connectSameChain`, not `createRpc`. It asks every endpoint for its chain ID
+first, and refuses unless all of them answer with the same one. The client fails over call by call
+without saying which endpoint answered, so a fallback on another chain would otherwise supply the
+history a verdict rests on. `rpcLogSource` refuses a client with fallbacks built any other way.
+
+```ts
+import { connectSameChain, rpcLogSource } from "@globalmpc/address-guard";
+
+const { rpc, chainId } = await connectSameChain({ urls: [process.env.RPC_URL!, process.env.FALLBACK_URL!] });
+const source = rpcLogSource(rpc, { tokens: ["0x…token"] });
+```
+
+The chain ID travels with every result as `source.chainId`. Check that it is the chain you mean to
+pay on: endpoints that all serve the same wrong chain agree with each other.
 
 Every result carries the `source` it was derived from — which endpoint, and the block range
 actually read — so no figure is ever reported without saying where it came from.
@@ -81,6 +122,28 @@ address-guard checksum 0x…address
 address-guard payouts recipients.csv --owner 0x…owner --rpc "$RPC_URL" --token 0x…token --json
 ```
 
+Without installing, put `npx @globalmpc/address-guard` where the examples say `address-guard`.
+
+| Option | Meaning |
+| --- | --- |
+| `--owner <address>` | The account whose own sends are the source of trust. Required by `check` and `payouts`. |
+| `--token <address>` | An ERC-20 to read; repeat for several. Required by `check`, `scan` and `payouts`. |
+| `--rpc <url>` | An RPC endpoint; repeat to add fallbacks. All must answer and serve the same chain. |
+| `--from-block <n>` | First block to read. Default: the start of the window. |
+| `--to-block <n>` | Last block to read. Default: finalized. |
+| `--max-blocks <n>` | Size of the window; a wider range keeps the most recent blocks. Default 900000. |
+| `--min-value <raw>` | Smallest transfer, in base units, that counts as a real send. Default 1. |
+| `--prefix <n>`, `--suffix <n>` | Hex characters compared at each end. Default 4 and 4. |
+| `--json` | Print JSON instead of a summary. |
+| `-h`, `--help` | Show the help. |
+
+**The default window is short on a fast chain:** 900000 blocks is about 4.7 days on BNB Smart
+Chain. A recipient you last paid before the window reads as `new`. Raise `--max-blocks` to read
+further back, for example `--max-blocks 6000000` for about a month there; a longer read takes more
+requests. If `--from-block` is older than the window, a warning on stderr says where the read
+actually started. Progress of a long read goes to stderr too, so `--json` output on stdout stays
+clean.
+
 Exit codes: **0** trusted, **10** new, **15** review, **20** look-alike, **30** invalid or bad checksum, **1**
 usage error, **2** the history could not be read. A batch reports its worst verdict, so one
 look-alike among clean rows exits 20.
@@ -104,24 +167,71 @@ so a provider that echoes your key back in an error cannot put it in a CI log. H
 reported at all by default, for the keyed-subdomain case above.
 
 `payouts` reads one recipient per line, optionally followed by a comma and anything else. Blank
-lines and `#` comments are skipped, and a `recipient`/`address`/`to` header is dropped. Amounts are
-not parsed — this tool decides where not to send, never how much. A recipient is judged against
+lines and `#` comments are skipped, values may be wrapped in double quotes, and a header row is
+dropped. A header whose first column is `recipient`, `address` or `to` keeps the recipient first; a
+header naming both `recipient` and `amount` may put them in any order, so a list written for
+`@globalmpc/transfer-ledger` (`round,recipient,amount`) works as it is. Amounts are not parsed —
+this tool decides where not to send, never how much. A recipient is judged against
 your trusted set *and* against the file's other recipients, because a row imitating another row is
 the same attack carried out inside one batch.
 
-## API
+## API (Application Programming Interface)
+
+### Reading history
+
+| Export | Takes | Returns |
+| --- | --- | --- |
+| `connectSameChain(options)` | The options of `createRpc` from `evm-log-walker`. | A promise of `{ rpc, chainId }`, once every endpoint has reported the same chain. |
+| `rpcLogSource(rpc, options)` | `options` is required, and so is `options.tokens`. Optional: `maxBlocks` (900000), `toBlock` (`"finalized"`), `chunkSize`, `maxEvents` (200000), `endpointLabel`, `onCheckpoint({ phase, fromBlock, nextBlock, toBlock })`. | A `HistorySource`: `fetch(owner, range?)` resolves to `{ events, source }`. |
+| `indexerThenRpc(indexer, rpc)` | Two `HistorySource`s and no options. | A `HistorySource` that uses the indexer only when it states that it has indexed the requested range, and otherwise reads `rpc`. It does not compare their chains: your indexer adapter must serve the chain `rpc` does. |
+
+### Judging a destination
+
+| Export | Takes | Returns |
+| --- | --- | --- |
+| `deriveTrustedRecipients(events, options?)` | `options.minValueRaw`: smallest value that counts. | The recipients you have really sent to, lower-cased. See the rule below. |
+| `isRealOutgoingSend(event, floor)` | One event and the smallest value that counts. | Whether it makes its counterparty trusted. |
+| `ownerNamedRecipient(event)` | One event. | Whether the calldata you signed named the counterparty. |
+| `assessRecipient(candidate, context)` | `context.trusted`, and optionally `peers`, `source`, `prefix`, `suffix`. | `{ candidate, normalized?, verdict, checksum?, reasons, evidence, source? }`. A malformed candidate gets the verdict `invalid`. |
+| `findLookalikes(candidate, known, options?, knownFrom?)` | `options.prefix` and `options.suffix` (4 and 4); `knownFrom` is `"history"` (default) or `"batch"`. | One match for each known address the candidate imitates. |
+| `parsePayoutCsv(text)` | The text of a payout file. | `{ line, raw, recipient?, rest? }` for each row; `recipient` is absent when the row holds no address. |
+
+### Addresses, logs and helpers
 
 | Export | What it does |
 | --- | --- |
 | `toChecksum(a)` | The EIP-55 spelling. Matches viem's `getAddress`. |
 | `isValidChecksum(a)` | Whether the casing is acceptable: the exact checksum, or all lower case. Matches viem's `isAddress`. |
 | `checksumState(a)` | `"checksummed"` / `"unchecksummed"` / `"mismatch"`, when the distinction matters. |
-| `deriveTrustedRecipients(events, opts?)` | The recipients you have really sent to. See the rule below. |
-| `findLookalikes(candidate, known, opts?)` | Every known address the candidate imitates, with the shared ends. |
-| `assessRecipient(candidate, ctx)` | One verdict, with `reasons[]` and `evidence[]`. `ctx.trusted` and `ctx.peers` are separate: a match against a recipient you have really paid and a match against another row of the same batch are different claims, and each `evidence` entry says which it was via `knownFrom`. |
-| `rpcLogSource(rpc, opts?)` | History over JSON-RPC, through `@globalmpc/evm-log-walker`. |
-| `indexerThenRpc(indexer, rpc, opts?)` | Prefer an indexer over RPC, but only one that states the range it has indexed — see below. |
-| `parsePayoutCsv(text)` | The payout-file format above. |
+| `isAddress(v)`, `isTransactionHash(v)` | Shape tests for 20-byte and 32-byte hex values. |
+| `checkedAddress(v, name)` | The address lower-cased, or throws `E_INVALID_ADDRESS` naming `name`. |
+| `normalizeAddress(a)`, `addressBody(a)` | Lower-cased, with and without the `0x`. |
+| `addressToTopic(a)`, `topicToAddress(t)` | Between an address and a 32-byte indexed log topic. |
+| `TRANSFER_TOPIC`, `isErc20Transfer(log)`, `decodeTransferLog(log)` | Recognise and decode an ERC-20 `Transfer` log. |
+| `defaultEndpointLabel(url, index)` | `endpoint-1`, `endpoint-2` and so on. |
+| `secretsFromEndpoints(urls)`, `secretsFromHeaders(headers)`, `redactSecrets(text, secrets)` | The parts of endpoint URLs and request headers that must not be printed, and masking them in text. |
+| `forEachConcurrently(items, limit, task)` | Runs `task` with at most `limit` in flight, stopping after the first failure. |
+| `DEFAULT_MAX_BLOCKS`, `DEFAULT_MAX_EVENTS`, `DEFAULT_PREFIX`, `DEFAULT_SUFFIX` | The defaults above. |
+| `GuardError` | The error this package throws; branch on `code`. |
+
+Types: `Address`, `Hex`, `Verdict`, `Assessment`, `AssessContext`, `ChecksumState`,
+`LookalikeMatch`, `LookalikeOptions`, `TrustedRecipientOptions`, `RpcLogSourceOptions`,
+`HistorySource`, `History`, `HistoryEvent`, `SourceInfo`, `BlockRange`, `Direction`, `PayoutRow`,
+`TransferLog`, `GuardErrorCode`.
+
+### Error codes
+
+| `GuardError.code` | Meaning |
+| --- | --- |
+| `E_INVALID_ARGUMENT` | An argument is not usable, including endpoints on different chains. |
+| `E_INVALID_ADDRESS` | A value that should be a 20-byte hex address is not. |
+| `E_MALFORMED_TRANSFER` | A log shaped like a `Transfer` did not decode. |
+| `E_MALFORMED_TX` | A transaction is missing from the endpoint, or lacks a needed field. |
+| `E_PAYOUT_FORMAT` | The payout file holds no rows (the CLI also uses it when the file cannot be read). |
+| `E_NO_SOURCE` | No history could be supplied, or an endpoint did not report its chain ID, so there is no verdict. |
+| `E_TOO_MANY_EVENTS` | More transfers involve the owner than `maxEvents` allows. |
+
+Failures of the RPC client pass through as `WalkerError` or `RpcError` from `evm-log-walker`.
 
 ### Why `tokens` is required
 

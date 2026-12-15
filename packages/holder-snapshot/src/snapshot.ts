@@ -1,7 +1,8 @@
-import { findCreationBlock, fromQuantity, resolveBlock, type BlockTag, type Rpc } from "@globalmpc/evm-log-walker";
+import { findCreationBlock, fromQuantity, resolveBlock, RpcError, type BlockTag, type Rpc } from "@globalmpc/evm-log-walker";
 import { assertDecimals } from "./amount.js";
 import { sumBalances, type Holder } from "./balances.js";
-import { assertSingleChain, findContracts, readDecimals, replayFromChain, verifyBalances, type Verification } from "./chain.js";
+import { assertCheckOptions, assertSingleChain, findContracts, readDecimals, replayFromChain, verifyBalances, type Verification } from "./chain.js";
+import { newCheckpoint, type SnapshotCheckpoint } from "./checkpoint.js";
 import { SnapshotError } from "./errors.js";
 import { blockQuantity, checkedAddress, isAddress, normalizeAddress, type Address } from "./hex.js";
 
@@ -72,7 +73,26 @@ export interface SnapshotOptions {
   classify?: boolean;
   /** How an endpoint is named in `source`. Default its position, `endpoint-1`. */
   endpointLabel?: (url: string, index: number) => string;
+  /** Called after each batch of blocks replayed; `transfers` includes those of a resumed checkpoint. */
   onProgress?: (progress: { toBlock: number; transfers: number }) => void;
+  /** Called as balances are checked against `balanceOf`, after the replay. */
+  onCheckProgress?: (progress: { checked: number; total: number }) => void;
+  /**
+   * Called after each batch of blocks replayed. `checkpoint()` builds the state to resume from;
+   * call it only when you are going to save it, since it lists every holder. It throws
+   * `E_INVALID_ARGUMENT` once the next batch has been applied, so keep it no longer than until then.
+   */
+  onCheckpoint?: (state: { nextBlock: number; checkpoint: () => SnapshotCheckpoint }) => void | Promise<void>;
+  /**
+   * A checkpoint of an interrupted snapshot of the same token on the same chain. The snapshot block
+   * and the history start are taken from it; a different `block` number or `fromBlock` is refused.
+   * Every balance is still checked against the token, and how the start was established is worked
+   * out again, never read from the file: pass the same `fromBlock` as the interrupted run, or none
+   * if it had none, when the start must still be the token's creation block.
+   */
+  resume?: SnapshotCheckpoint;
+  /** Balances per Multicall3 call; see `verifyBalances`. */
+  batchSize?: number;
 }
 
 /**
@@ -93,8 +113,14 @@ export async function takeSnapshot(rpc: Rpc, options: SnapshotOptions): Promise<
   assertSingleChain(rpc);
   const token = checkedAddress(options.token, "token");
   if (options.decimals !== undefined) assertDecimals(options.decimals);
-  const block = await resolveBlock(rpc, options.block ?? "finalized");
+  assertCheckOptions(options); // checked after the replay, which can take hours, so refused now
+  const { resume } = options;
+  if (resume !== undefined) assertResumable(resume, token, options);
+  const block = resume?.block ?? (await resolveBlock(rpc, options.block ?? "finalized"));
   const chainId = fromQuantity(await rpc.call<unknown>("eth_chainId", []));
+  if (resume !== undefined && resume.chainId !== chainId) {
+    throw new SnapshotError("E_INVALID_ARGUMENT", `the checkpoint is for chain ${resume.chainId}, but the endpoint is on chain ${chainId}`);
+  }
   const header = await rpc.call<{ timestamp?: unknown } | null>("eth_getBlockByNumber", [blockQuantity(block), false]);
   if (header === null || typeof header !== "object") {
     throw new SnapshotError("E_MALFORMED_RESPONSE", `eth_getBlockByNumber returned no block ${block}`);
@@ -103,11 +129,21 @@ export async function takeSnapshot(rpc: Rpc, options: SnapshotOptions): Promise<
 
   let fromBlock: number;
   let origin: FromBlockOrigin;
+  // A checkpoint carries no authority, so a resumed run establishes the origin as a fresh one does
+  // and never takes it from the file: an edited "creation" would otherwise lift the unconfirmed-start
+  // guard below. A given start is vouched for by the caller passing it again.
   if (options.fromBlock !== undefined) {
-    fromBlock = options.fromBlock;
+    fromBlock = options.fromBlock; // equal to a checkpoint's start: assertResumable
     origin = "given";
   } else {
     const creation = await findCreationBlock(rpc, token, { toBlock: block });
+    if (resume !== undefined && resume.fromBlock !== creation.blockNumber) {
+      throw new SnapshotError(
+        "E_INVALID_ARGUMENT",
+        `the checkpoint cannot be resumed: its history starts at block ${resume.fromBlock}, but the token's creation block is ` +
+          `${creation.blockNumber}; pass fromBlock ${resume.fromBlock} to vouch for that start`,
+      );
+    }
     fromBlock = creation.blockNumber;
     origin = creation.verification === "confirmed" ? "creation" : "creation-unconfirmed";
   }
@@ -118,15 +154,28 @@ export async function takeSnapshot(rpc: Rpc, options: SnapshotOptions): Promise<
 
   const { holders: replayed, transfers } = await replayFromChain(rpc, {
     token,
-    fromBlock,
+    fromBlock: resume?.nextBlock ?? fromBlock,
     toBlock: block,
+    ...(resume !== undefined ? { resume: { holders: resume.holders, transfers: resume.transfers } } : {}),
     ...(options.onProgress !== undefined ? { onProgress: options.onProgress } : {}),
+    ...(options.onCheckpoint !== undefined
+      ? {
+          onBatch: ({ nextBlock, transfers: applied, holders }) =>
+            options.onCheckpoint?.({
+              nextBlock,
+              checkpoint: () =>
+                newCheckpoint({ chainId, token, block, fromBlock, fromBlockOrigin: origin, nextBlock, transfers: applied, holders: holders() }),
+            }),
+        }
+      : {}),
   });
   const checked = await verifyBalances(rpc, {
     token,
     block,
     holders: replayed,
     ...(options.sample !== undefined ? { sample: options.sample } : {}),
+    ...(options.batchSize !== undefined ? { batchSize: options.batchSize } : {}),
+    ...(options.onCheckProgress !== undefined ? { onProgress: options.onCheckProgress } : {}),
   });
   const verification: Verification = { ...checked, verified: checked.verified && origin !== "creation-unconfirmed" };
 
@@ -159,6 +208,17 @@ export async function takeSnapshot(rpc: Rpc, options: SnapshotOptions): Promise<
     verification,
     source: { endpoints: rpc.urls.map((url, index) => label(url, index)), fromBlock, fromBlockOrigin: origin },
   };
+}
+
+function assertResumable(resume: SnapshotCheckpoint, token: Address, options: SnapshotOptions): void {
+  const refuse = (why: string) => new SnapshotError("E_INVALID_ARGUMENT", `the checkpoint cannot be resumed: ${why}`);
+  if (resume.token !== token) throw refuse(`it is of token ${resume.token}, not ${token}`);
+  if (typeof options.block === "number" && options.block !== resume.block) {
+    throw refuse(`it is heading for block ${resume.block}, not ${options.block}`);
+  }
+  if (options.fromBlock !== undefined && options.fromBlock !== resume.fromBlock) {
+    throw refuse(`its history starts at block ${resume.fromBlock}, not ${options.fromBlock}`);
+  }
 }
 
 /** The snapshot as JSON, every `bigint` written as a base-10 string. */
@@ -265,23 +325,52 @@ function assertConsistent(snapshot: Snapshot): void {
 export interface Recheck extends Verification {
   /** Holders whose saved `contract` flag disagrees with `eth_getCode` at the snapshot block. */
   contractMismatches: Address[];
+  /** `"token"`: the saved decimals match `decimals()`. `"caller"`: the token has none, and they match `expected.decimals`. */
+  decimalsFrom: "token" | "caller";
+}
+
+export interface RecheckExpectation {
+  /** The token whose holders are about to be paid. */
+  token: Address;
+  /**
+   * The token's decimals, as you know them. Required for a token without a usable `decimals()`;
+   * for any other token it is optional, and must agree.
+   */
+  decimals?: number;
+}
+
+export interface RecheckOptions {
+  /** Balances per Multicall3 call; see `verifyBalances`. */
+  batchSize?: number;
+  /** Called as balances are checked against `balanceOf`. */
+  onProgress?: (progress: { checked: number; total: number }) => void;
 }
 
 /**
- * Reads a saved snapshot's facts back from the chain: the chain id, `totalSupply()`, every
- * holder's `balanceOf` at the snapshot block and, for a classified snapshot, every holder's
- * contract status. One or two calls per holder. A file edited after it was written — a holder
- * swapped, added, removed or resized, or a liquidity pool relabelled as a wallet so that
- * excluding contracts would pay it — fails here, so a payout built after a recheck pays what the
- * chain says, not what the file says.
+ * Reads a saved snapshot's facts back from the chain: the chain id, `decimals()`, `totalSupply()`,
+ * every holder's `balanceOf` at the snapshot block and, for a classified snapshot, every holder's
+ * contract status. A file edited after it was written — a holder swapped, added, removed or
+ * resized, the decimals changed so that a minimum balance means something else, or a liquidity
+ * pool relabelled as a wallet so that excluding contracts would pay it — fails here, so a payout
+ * built after a recheck pays what the chain says, not what the file says.
+ *
+ * Wrong decimals, another chain or another token throw `E_UNVERIFIED`; balances, supply and
+ * contract flags that differ are listed in the result, with `verified: false`.
  *
  * The token is supplied by the caller, not read from the file: a file that names a different real
  * token, with that token's balances, would otherwise recheck cleanly. The client follows the same
  * rule as `takeSnapshot`: more than one endpoint only through `connectSameChain`.
  */
-export async function recheckSnapshot(rpc: Rpc, snapshot: Snapshot, expected: { token: Address }): Promise<Recheck> {
+export async function recheckSnapshot(
+  rpc: Rpc,
+  snapshot: Snapshot,
+  expected: RecheckExpectation,
+  options: RecheckOptions = {},
+): Promise<Recheck> {
   assertSingleChain(rpc);
   const token = checkedAddress(expected.token, "token");
+  if (expected.decimals !== undefined) assertDecimals(expected.decimals);
+  assertCheckOptions(options);
   if (token !== snapshot.token) {
     throw new SnapshotError("E_UNVERIFIED", `the snapshot is of token ${snapshot.token}, not ${token}`);
   }
@@ -289,7 +378,15 @@ export async function recheckSnapshot(rpc: Rpc, snapshot: Snapshot, expected: { 
   if (chainId !== snapshot.chainId) {
     throw new SnapshotError("E_UNVERIFIED", `the snapshot is for chain ${snapshot.chainId}, but the endpoint is on chain ${chainId}`);
   }
-  const balances = await verifyBalances(rpc, { token: snapshot.token, block: snapshot.block, holders: snapshot.holders, sample: "all" });
+  const decimalsFrom = await checkDecimals(rpc, snapshot, expected.decimals);
+  const balances = await verifyBalances(rpc, {
+    token: snapshot.token,
+    block: snapshot.block,
+    holders: snapshot.holders,
+    sample: "all",
+    ...(options.batchSize !== undefined ? { batchSize: options.batchSize } : {}),
+    ...(options.onProgress !== undefined ? { onProgress: options.onProgress } : {}),
+  });
   const contractMismatches: Address[] = [];
   if (snapshot.classified) {
     const contracts = new Set(await findContracts(rpc, snapshot.holders.map((holder) => holder.address), snapshot.block));
@@ -297,7 +394,40 @@ export async function recheckSnapshot(rpc: Rpc, snapshot: Snapshot, expected: { 
       if ((holder.contract === true) !== contracts.has(holder.address)) contractMismatches.push(holder.address);
     }
   }
-  return { ...balances, verified: balances.verified && contractMismatches.length === 0, contractMismatches };
+  return { ...balances, verified: balances.verified && contractMismatches.length === 0, contractMismatches, decimalsFrom };
+}
+
+/** Binds the saved decimals to the token, or to the caller for a token that cannot say. */
+async function checkDecimals(rpc: Rpc, snapshot: Snapshot, expected: number | undefined): Promise<"token" | "caller"> {
+  if (expected !== undefined && expected !== snapshot.decimals) {
+    throw new SnapshotError("E_UNVERIFIED", `the snapshot file says ${snapshot.decimals} decimals, not the ${expected} expected`);
+  }
+  let onChain: number;
+  try {
+    onChain = await readDecimals(rpc, snapshot.token, snapshot.block);
+  } catch (error) {
+    if (!hasNoDecimals(error)) throw error;
+    if (expected !== undefined) return "caller";
+    throw new SnapshotError(
+      "E_UNVERIFIED",
+      `${snapshot.token} has no usable decimals(), so the file's ${snapshot.decimals} cannot be checked against the chain: ` +
+        "state the token's decimals (--snapshot-decimals on the command line)",
+      { cause: error },
+    );
+  }
+  if (onChain !== snapshot.decimals) {
+    throw new SnapshotError("E_UNVERIFIED", `the snapshot file says ${snapshot.decimals} decimals, but the token's decimals() is ${onChain}`);
+  }
+  return "token";
+}
+
+/**
+ * Whether a failed `decimals()` read means the token cannot answer — an empty or unusable result,
+ * or a revert — rather than that the endpoint could not be asked.
+ */
+function hasNoDecimals(error: unknown): boolean {
+  if (error instanceof SnapshotError) return error.code === "E_MALFORMED_RESPONSE";
+  return error instanceof RpcError && error.refused && /revert/i.test(error.detail);
 }
 
 function record(value: unknown, name: string): Record<string, unknown> {

@@ -1,6 +1,6 @@
 /**
- * An in-memory chain behind a `fetch` replacement, answering only the three JSON-RPC methods
- * `rpcLogSource` calls: `eth_getBlockByNumber` (to resolve a tag), `eth_getLogs` and
+ * An in-memory chain behind a `fetch` replacement, answering only the four JSON-RPC methods
+ * `rpcLogSource` calls: `eth_chainId`, `eth_getBlockByNumber` (to resolve a tag), `eth_getLogs` and
  * `eth_getTransactionByHash`.
  *
  * Smaller than `evm-log-walker`'s own fake chain, which is not importable here: tests are not
@@ -49,6 +49,8 @@ export interface FakeTransfer {
 
 export interface FakeChainOptions {
   head?: number;
+  /** What `eth_chainId` answers. Default 56. */
+  chainId?: number;
   transfers?: readonly FakeTransfer[];
   /** Largest span `eth_getLogs` answers before refusing, so the walker's chunking is exercised. */
   maxLogSpan?: number;
@@ -123,6 +125,9 @@ export function fakeChain(options: FakeChainOptions = {}): {
       });
 
     switch (body.method) {
+      case "eth_chainId":
+        return ok(`0x${(options.chainId ?? 56).toString(16)}`);
+
       case "eth_getBlockByNumber":
         return ok({ number: `0x${head.toString(16)}` });
 
