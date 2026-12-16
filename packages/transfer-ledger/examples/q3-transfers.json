@@ -1,0 +1,47 @@
+{
+  "format": "transfer-ledger/transfers@1",
+  "token": "0x00000000000000000000000000000000000000aa",
+  "source": "endpoint-1",
+  "transfers": [
+    {
+      "from": "0x000000000000000000000000000000000000c0de",
+      "to": "0x1111111111111111111111111111111111111111",
+      "amount": "125500000000000000000",
+      "blockNumber": 1000,
+      "transactionHash": "0xabababababababababababababababababababababababababababababababab",
+      "transactionIndex": 4,
+      "logIndex": 0
+    },
+    {
+      "from": "0x000000000000000000000000000000000000c0de",
+      "to": "0x2222222222222222222222222222222222222222",
+      "amount": "40000000000000000000",
+      "blockNumber": 1000,
+      "transactionHash": "0xabababababababababababababababababababababababababababababababab",
+      "transactionIndex": 4,
+      "logIndex": 1
+    },
+    {
+      "from": "0x000000000000000000000000000000000000c0de",
+      "to": "0x3333333333333333333333333333333333333333",
+      "amount": "7250000000000000000",
+      "blockNumber": 1000,
+      "transactionHash": "0xabababababababababababababababababababababababababababababababab",
+      "transactionIndex": 4,
+      "logIndex": 2
+    },
+    {
+      "from": "0x000000000000000000000000000000000000c0de",
+      "to": "0x2222222222222222222222222222222222222222",
+      "amount": "40000000000000000000",
+      "blockNumber": 1000,
+      "transactionHash": "0xabababababababababababababababababababababababababababababababab",
+      "transactionIndex": 4,
+      "logIndex": 3
+    }
+  ],
+  "chainId": 56,
+  "payers": [
+    "0x000000000000000000000000000000000000c0de"
+  ]
+}

@@ -40,8 +40,16 @@ describe("buildReport", () => {
 
 describe("saved transfers", () => {
   it("round-trips through serializeTransfers and parseSavedTransfers", () => {
-    const saved = parseSavedTransfers(serializeTransfers(TOKEN, [transfer], "https://rpc.example", 56, [PAYER]));
-    expect(saved).toEqual({ token: TOKEN, chainId: 56, source: "https://rpc.example", payers: [PAYER], transfers: [transfer] });
+    const saved = parseSavedTransfers(serializeTransfers(TOKEN, [transfer], "endpoint-1, endpoint-2", 56, [PAYER]));
+    expect(saved).toEqual({ token: TOKEN, chainId: 56, source: "endpoint-1, endpoint-2", payers: [PAYER], transfers: [transfer] });
+  });
+
+  it("does not hand back an origin an older file named as its source, which may be a keyed host", () => {
+    const old = parseSavedTransfers(serializeTransfers(TOKEN, [transfer], "https://abc123key.rpc.example", 56, [PAYER]));
+    expect(old.source).toBe("a saved transfers file");
+    expect(serializeTransfers(old.token, old.transfers, old.source)).not.toContain("abc123key");
+    const report = buildReport(reconcile([{ recipient: transfer.to, amount: transfer.amount, line: 2 }], old.transfers), { token: TOKEN, decimals: 18, source: old.source });
+    expect(JSON.stringify(report)).not.toContain("abc123key");
   });
 
   it("rejects a file it did not write, naming the bad entry", () => {

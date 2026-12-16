@@ -6,7 +6,7 @@ All notable changes to `@globalmpc/address-guard` are recorded here. The format 
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-04
+## [0.2.0] - 2026-12-15
 
 ### Breaking
 

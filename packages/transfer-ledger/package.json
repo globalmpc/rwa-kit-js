@@ -1,6 +1,6 @@
 {
   "name": "@globalmpc/transfer-ledger",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Check a bulk token payout against what was meant to be paid. Reads every ERC-20 transfer by transaction hash and log index, so one multisend counts as hundreds of payments, and reports missing payments, duplicates and overpayments. Runs offline in CI, with a non-zero exit code when a round is not clean.",
   "keywords": [
     "evm",
@@ -45,6 +45,7 @@
   },
   "files": [
     "dist",
+    "examples",
     "CHANGELOG.md",
     "LICENSE",
     "README.md"
@@ -56,6 +57,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "coverage": "vitest run --coverage",
     "check": "pnpm typecheck && pnpm test && pnpm build"
   },
   "dependencies": {
@@ -63,6 +65,7 @@
   },
   "devDependencies": {
     "@types/node": "22.20.4",
+    "@vitest/coverage-v8": "5.0.1",
     "typescript": "5.9.3",
     "vitest": "5.0.1"
   }

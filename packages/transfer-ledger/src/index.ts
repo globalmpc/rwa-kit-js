@@ -1,5 +1,7 @@
 export { LedgerError, type LedgerErrorCode } from "./errors.js";
 export { formatUnits, parseUnits } from "./amount.js";
+export { connectSameChain } from "./chain.js";
+export { redactEndpoints, redactSecrets, secretsFromEndpoints, secretsFromHeaders } from "./redact.js";
 export { parseIntentCsv, parseIntentJson, type Intent, type ParseIntentOptions } from "./intent.js";
 export { decodeTransfer, selectPayouts, TRANSFER_TOPIC, transferKey, uniqueTransfers, type Transfer } from "./transfers.js";
 export {

@@ -1,7 +1,9 @@
 /**
  * Every failure this package raises carries a stable code, so callers can branch on it without
  * parsing messages. RPC failures from `@globalmpc/evm-log-walker` (its own `WalkerError` /
- * `RpcError`) pass through unchanged; these codes cover what this package adds on top.
+ * `RpcError`) pass through unchanged, except from `connectSameChain`, which rethrows them fresh, of
+ * the same class and code, with a masked message and no cause (an `RpcError`'s `url` is then the
+ * endpoint's position label, such as `endpoint-2`); these codes cover what this package adds on top.
  */
 export type LedgerErrorCode =
   /** A caller-supplied argument is not usable. */

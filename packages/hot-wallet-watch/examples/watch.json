@@ -1,0 +1,9 @@
+{
+  "rpc": ["https://bsc-rpc.publicnode.com", "https://bsc-dataseed.bnbchain.org"],
+  "chainId": 56,
+  "intervalMs": 3000,
+  "wallets": [
+    { "address": "0x1111111111111111111111111111111111111111", "label": "relayer", "outflow": { "durationMs": 3600000, "max": "100000000000000000" } },
+    { "address": "0x2222222222222222222222222222222222222222", "label": "treasury", "frozen": true }
+  ]
+}

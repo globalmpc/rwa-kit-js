@@ -57,12 +57,35 @@ describe("transfer-ledger CLI", () => {
     );
   });
 
-  it("prints the report as JSON with --json, with the endpoint by origin only", async () => {
+  it("prints the report as JSON with --json, naming the endpoint by position", async () => {
     const { out, io: streams } = io(scenario().fetch);
-    const code = await runTransferLedger([...ONLINE.slice(0, -1), "https://rpc.example/v1/SECRETKEY", "--json"], streams);
+    const code = await runTransferLedger([...ONLINE.slice(0, -1), "https://keysub99.rpc.example/v1/SECRETKEY", "--json"], streams);
     expect(code).toBe(EXIT.CLEAN);
-    expect(out[0]).not.toContain("SECRETKEY");
-    expect(JSON.parse(out[0] ?? "")).toMatchObject({ package: "@globalmpc/transfer-ledger", source: "https://rpc.example", chainId: 56, clean: true });
+    expect(out[0]).not.toMatch(/SECRETKEY|keysub99|rpc\.example/i);
+    expect(JSON.parse(out[0] ?? "")).toMatchObject({ package: "@globalmpc/transfer-ledger", source: "endpoint-1", chainId: 56, clean: true });
+  });
+
+  it("masks a keyed URL given in any --option=value form in a usage error", async () => {
+    const { err, io: streams } = io(scenario().fetch);
+    const args = ONLINE.flatMap((arg, index) => (ONLINE[index - 1] === "--tx" ? [] : arg === "--tx" ? [`--tx=https://rpc.example/SecretKey123`] : [arg]));
+    expect(await runTransferLedger(args, streams)).toBe(EXIT.USAGE);
+    expect(err.join("\n")).not.toMatch(/SecretKey123|rpc\.example/i);
+  });
+
+  it("masks a misplaced URL that new URL rejects", async () => {
+    const { err, io: streams } = io(scenario().fetch);
+    const args = ONLINE.map((arg) => (arg === hash(1) ? "https://rpc.example:badport/SecretKey123" : arg));
+    expect(await runTransferLedger(args, streams)).toBe(EXIT.USAGE);
+    expect(err.join("\n")).not.toMatch(/SecretKey123|rpc\.example/i);
+  });
+
+  it("does not repeat the origin an older saved file recorded as its source", async () => {
+    const legacy = serializeTransfers(TOKEN, [], "https://keysub99.rpc.example");
+    const { out, written, io: streams } = io(scenario().fetch, { "payouts.csv": INTENT, "round.json": legacy });
+    await runTransferLedger(["--intent", "payouts.csv", "--decimals", "6", "--transfers", "round.json", "--save-transfers", "again.json", "--json"], streams);
+    expect(out.join("\n")).not.toMatch(/keysub99|rpc\.example/i);
+    expect(written.get("again.json") ?? "").not.toMatch(/keysub99|rpc\.example/i);
+    expect(JSON.parse(out[0] ?? "")).toMatchObject({ source: "a saved transfers file" });
   });
 
   it("saves the transfers, then re-checks them offline with --transfers and no endpoint", async () => {

@@ -6,6 +6,8 @@ All notable changes to `@globalmpc/holder-snapshot` are recorded here. The forma
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Breaking
 
 - `recheckSnapshot`, and so `distribute`, now reads `decimals()`. For a token without a usable
@@ -16,6 +18,10 @@ All notable changes to `@globalmpc/holder-snapshot` are recorded here. The forma
 
 ### Fixed
 
+- `--out` and `--checkpoint` naming the same file are caught when a path reaches it through a
+  symlink followed by `..` (`link/../c.json`). The paths were collapsed as text before any link was
+  followed, so the check compared the wrong files, and the snapshot was written over the
+  checkpoint and then deleted with it.
 - A snapshot file whose `decimals` had been edited passed the recheck, so `--min-balance` was
   applied wrongly and holders who should have been excluded were paid.
 - README: options, defaults and return values of `takeSnapshot`, `buildDistribution` and
@@ -103,5 +109,6 @@ All notable changes to `@globalmpc/holder-snapshot` are recorded here. The forma
   provider echoes back is masked.
 
 [Unreleased]: https://github.com/globalmpc/rwa-kit-js/commits/main
+[0.2.0]: https://www.npmjs.com/package/@globalmpc/holder-snapshot/v/0.2.0
 [0.1.1]: https://www.npmjs.com/package/@globalmpc/holder-snapshot/v/0.1.1
 [0.1.0]: https://www.npmjs.com/package/@globalmpc/holder-snapshot/v/0.1.0
