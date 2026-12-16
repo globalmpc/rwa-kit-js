@@ -7,9 +7,9 @@ export interface BlockRange {
 
 export interface Source {
   /**
-   * The RPC endpoint the figures came from, as an origin only (scheme, host, port), never a full
-   * URL with a key in it. With fallbacks configured, every endpoint that may have answered, comma
-   * separated, since the client can fail over between them call by call.
+   * The RPC endpoint the figures came from: a position name such as `endpoint-1`, or the plain name
+   * the caller gave, never a URL, which could hold a key. With fallbacks configured, every endpoint
+   * that may have answered, comma separated, since the client can fail over between them call by call.
    */
   rpc: string;
   /** JSON-RPC methods this day's figures were computed from. */

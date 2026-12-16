@@ -6,6 +6,43 @@ All notable changes to `@globalmpc/holder-snapshot` are recorded here. The forma
 
 ## [Unreleased]
 
+### Breaking
+
+- `recheckSnapshot`, and so `distribute`, now reads `decimals()`. For a token without a usable
+  `decimals()`, state the value: `--snapshot-decimals` on the command line, `expected.decimals` in
+  code.
+- `distribute --offline --min-balance` needs `--snapshot-decimals`: with nothing read from the
+  chain, only the file would otherwise say what the minimum means.
+
+### Fixed
+
+- A snapshot file whose `decimals` had been edited passed the recheck, so `--min-balance` was
+  applied wrongly and holders who should have been excluded were paid.
+- README: options, defaults and return values of `takeSnapshot`, `buildDistribution` and
+  `recheckSnapshot`; the missing exports; the first line of the `distribute` sample; placeholders
+  marked; use through `npx`; the Node.js requirement. The resume example removes its checkpoint
+  once done, since a leftover one pins the snapshot block.
+
+### Added
+
+- Resume: `--checkpoint <file>`, and `onCheckpoint`, `resume`, `serializeCheckpoint` and
+  `parseCheckpoint` in the library. `--checkpoint` and `--out` must name different files, also
+  through a symlink or a hard link, since the checkpoint is removed once the snapshot is written.
+  If the save on an interruption fails, the endpoint's error is still the one reported, and the
+  last save that worked stands. A failed periodic save is reported once and the replay goes on; the state it
+  missed is saved by the next save, the one on an interruption included. A resumed run's progress counts the transfers already applied,
+  as the checkpoint does. `checkpoint()` throws once a later batch has been applied, so a kept
+  closure cannot pair an old `nextBlock` with newer balances.
+  A resumed run works out how its history start was established (`fromBlockOrigin`) again, as a
+  fresh run does, so an edited checkpoint cannot lift the unconfirmed-creation guard.
+- Balances are checked in batches through Multicall3 where it is deployed, still covering every
+  holder: `--batch-size`, `batchSize`. Only the canonical Multicall3 runtime bytecode is trusted;
+  any other code at its address means each balance is read from the token directly. A bad
+  `batchSize` or `sample` is refused before the replay starts, not after it.
+- Progress of a long run on stderr; `onCheckProgress` and `recheckSnapshot`'s `onProgress`.
+- `examples/offline.mjs`, which writes a payout CSV without an endpoint.
+- A `coverage` script, so CI measures it.
+
 ## [0.1.1] - 2026-10-31
 
 ### Changed

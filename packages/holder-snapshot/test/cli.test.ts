@@ -49,7 +49,7 @@ describe("holder-snapshot CLI", () => {
     const offline = io(undefined);
     offline.files.set("snap.json", online.files.get("snap.json") as string);
     const code = await runHolderSnapshot(
-      ["distribute", "--token", TOKEN, "--snapshot", "snap.json", "--pool", "4000", "--decimals", "6", "--exclude", TREASURY, "--exclude-contracts", "--min-balance", "1", "--out", "payouts.csv", "--offline"],
+      ["distribute", "--token", TOKEN, "--snapshot", "snap.json", "--pool", "4000", "--decimals", "6", "--exclude", TREASURY, "--exclude-contracts", "--min-balance", "1", "--snapshot-decimals", "18", "--out", "payouts.csv", "--offline"],
       offline.io,
     );
     expect(code).toBe(EXIT.OK);

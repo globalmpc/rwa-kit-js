@@ -1,15 +1,17 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { lstat, readFile, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { WalkerError, type BlockTag, type RpcOptions } from "@globalmpc/evm-log-walker";
 import type { AllocationMode } from "../allocate.js";
 import { formatUnits, parseUnits } from "../amount.js";
 import { connectSameChain } from "../chain.js";
+import { parseCheckpoint, serializeCheckpoint, type SnapshotCheckpoint } from "../checkpoint.js";
 import { buildDistribution, type Distribution } from "../distribute.js";
 import { SnapshotError } from "../errors.js";
 import { checkedAddress, type Address } from "../hex.js";
 import { toPayoutCsv } from "../payout.js";
 import { redactEndpoints } from "../redact.js";
-import { parseSnapshot, recheckSnapshot, serializeSnapshot, takeSnapshot, type FromBlockOrigin, type Snapshot } from "../snapshot.js";
+import { parseSnapshot, recheckSnapshot, serializeSnapshot, takeSnapshot, type FromBlockOrigin, type Snapshot, type SnapshotOptions } from "../snapshot.js";
 
 export interface CliIo {
   stdout: (line: string) => void;
@@ -21,10 +23,17 @@ export interface CliIo {
   /** File access, injectable so tests never touch disk. Defaults to `node:fs/promises`. */
   readFile?: (path: string) => Promise<string>;
   writeFile?: (path: string, data: string) => Promise<void>;
+  removeFile?: (path: string) => Promise<void>;
+  /** The clock that spaces progress lines and checkpoint saves, in milliseconds. */
+  now?: () => number;
 }
 
 /** Endpoints separated by spaces, read when `--rpc` is absent. The place for a keyed URL. */
 export const ENDPOINT_VARIABLE = "HOLDER_SNAPSHOT_RPC";
+
+/** Least time between two progress lines, and between two checkpoint saves. */
+const PROGRESS_INTERVAL = 2_000;
+const CHECKPOINT_INTERVAL = 10_000;
 
 export const EXIT = {
   OK: 0,
@@ -57,6 +66,9 @@ snapshot options:
   --classify           also mark each holder as contract or wallet, so
                         distribute can use --exclude-contracts
   --out <file>         write the snapshot as JSON, for distribute
+  --checkpoint <file>  save progress of the replay here, and resume from it when
+                        the file exists: run the same command again after an
+                        interruption. Removed once the snapshot is complete
   --rpc <url>          JSON-RPC endpoint; repeat to add fallbacks. Must keep
                         historical state (an archive node) for past blocks
 
@@ -66,6 +78,10 @@ distribute options:
                         must be of this token
   --pool <amount>      total to distribute, in payout-token units (required)
   --decimals <n>       the payout token's decimals (required)
+  --snapshot-decimals <n>
+                        the snapshot token's decimals. Needed to recheck a token
+                        without decimals(), and with --offline --min-balance;
+                        otherwise optional, and must agree
   --mode <mode>        pro-rata (default) or equal
   --cap <amount>       most any one holder receives, in payout-token units;
                         pro-rata shares the excess among the others
@@ -79,10 +95,16 @@ distribute options:
                         against before paying from it (required unless
                         --offline)
   --offline            skip the recheck and trust the file as written: only
-                        for a file you produced and kept under your control
+                        for a file you produced and kept under your control.
+                        With --min-balance, --snapshot-decimals is required
 
+  --batch-size <n>     (both commands) balances read per Multicall3 call, where
+                        that contract exists. Default 100; 1 reads one by one
   --json               print JSON instead of a summary
   -h, --help           show this help
+
+Run without installing:  npx @globalmpc/holder-snapshot <command> [options]
+Progress of a long run is written to stderr.
 
 Environment:
   ${ENDPOINT_VARIABLE}  endpoints separated by spaces, used when --rpc is
@@ -102,6 +124,9 @@ interface Parsed {
   block?: number | BlockTag;
   fromBlock?: number;
   decimals?: number;
+  snapshotDecimals?: number;
+  batchSize?: number;
+  checkpoint?: string;
   sample?: number | "all";
   offline: boolean;
   classify: boolean;
@@ -169,18 +194,46 @@ export async function runHolderSnapshot(argv: readonly string[], io: CliIo): Pro
 async function runSnapshot(parsed: Parsed, io: CliIo): Promise<number> {
   if (parsed.token === undefined) throw new SnapshotError("E_INVALID_ARGUMENT", "--token is required");
   if (parsed.rpc.length === 0) throw new SnapshotError("E_INVALID_ARGUMENT", `an endpoint is required: pass --rpc or set ${ENDPOINT_VARIABLE}`);
+  // The checkpoint is removed once the snapshot is written, so one file for both would delete the snapshot.
+  if (parsed.checkpoint !== undefined && parsed.out !== undefined && (await samePath(parsed.checkpoint, parsed.out))) {
+    throw new SnapshotError("E_INVALID_ARGUMENT", "--checkpoint and --out must name different files");
+  }
   const { rpc } = await connectSameChain(rpcOptions(parsed, io));
-  const snapshot = await takeSnapshot(rpc, {
+  const resume = parsed.checkpoint === undefined ? undefined : await loadCheckpoint(io, parsed.checkpoint);
+  if (resume !== undefined) io.stderr(`resuming     from block ${resume.nextBlock} of ${resume.block}, ${resume.transfers} transfer(s) already replayed`);
+  const saver = parsed.checkpoint === undefined ? undefined : checkpointSaver(io, parsed.checkpoint);
+  const due = every(io, PROGRESS_INTERVAL);
+  const options: SnapshotOptions = {
     token: parsed.token,
     classify: parsed.classify,
     ...(parsed.block !== undefined ? { block: parsed.block } : {}),
     ...(parsed.fromBlock !== undefined ? { fromBlock: parsed.fromBlock } : {}),
     ...(parsed.decimals !== undefined ? { decimals: parsed.decimals } : {}),
     ...(parsed.sample !== undefined ? { sample: parsed.sample } : {}),
-  });
+    ...(parsed.batchSize !== undefined ? { batchSize: parsed.batchSize } : {}),
+    ...(resume !== undefined ? { resume } : {}),
+    ...(saver !== undefined ? { onCheckpoint: saver.onCheckpoint } : {}),
+    onProgress: ({ toBlock, transfers }) => {
+      if (due()) io.stderr(`replaying    to block ${toBlock}, ${transfers} transfer(s) so far`);
+    },
+    onCheckProgress: ({ checked, total }) => {
+      if (due()) io.stderr(`checking     ${checked} of ${total} balance(s)`);
+    },
+  };
+  let snapshot: Snapshot;
+  try {
+    snapshot = await takeSnapshot(rpc, options);
+  } catch (error) {
+    // An endpoint that stopped answering is the interruption worth saving for. Any other failure
+    // may have left the replay half applied, so the last timed save stands. A failed save must not
+    // hide the endpoint's error: the last save that worked still stands.
+    if (error instanceof WalkerError) await saver?.flush().catch(() => undefined);
+    throw error;
+  }
   // Written even when unverified: the mismatches are what someone needs to investigate, and
   // distribute refuses the file anyway.
   if (parsed.out !== undefined) await write(io)(parsed.out, serializeSnapshot(snapshot));
+  if (parsed.checkpoint !== undefined) await remove(io)(parsed.checkpoint);
 
   if (parsed.json) {
     io.stdout(serializeSnapshot(snapshot).trimEnd());
@@ -205,15 +258,38 @@ async function runDistribute(parsed: Parsed, io: CliIo): Promise<number> {
         "or pass --offline to trust the file as written",
     );
   }
+  if (parsed.offline && parsed.minBalance !== undefined && parsed.snapshotDecimals === undefined) {
+    // --min-balance is in snapshot-token units. Without the recheck, nothing but the file would say what
+    // those are, and a file can be edited: the caller states them, and a file that disagrees is refused.
+    throw new SnapshotError(
+      "E_INVALID_ARGUMENT",
+      "--offline with --min-balance needs --snapshot-decimals: without the recheck, only the file would say what the minimum means",
+    );
+  }
   let snapshot = parseSnapshot(await read(io)(parsed.snapshot));
+  let decimalsFrom: "token" | "caller" = "token";
   if (snapshot.token !== parsed.token) {
     throw new SnapshotError("E_UNVERIFIED", `the snapshot file is of token ${snapshot.token}, not --token ${parsed.token}`);
+  }
+  if (parsed.snapshotDecimals !== undefined && parsed.snapshotDecimals !== snapshot.decimals) {
+    throw new SnapshotError("E_UNVERIFIED", `the snapshot file says ${snapshot.decimals} decimals, not --snapshot-decimals ${parsed.snapshotDecimals}`);
   }
   if (!parsed.offline) {
     // A file carries no proof of where it came from: one edited after it was written still says
     // "verified". Reading every balance back binds the payout to the chain, not to the file.
     const { rpc } = await connectSameChain(rpcOptions(parsed, io));
-    const recheck = await recheckSnapshot(rpc, snapshot, { token: parsed.token });
+    const due = every(io, PROGRESS_INTERVAL);
+    const recheck = await recheckSnapshot(
+      rpc,
+      snapshot,
+      { token: parsed.token, ...(parsed.snapshotDecimals !== undefined ? { decimals: parsed.snapshotDecimals } : {}) },
+      {
+        ...(parsed.batchSize !== undefined ? { batchSize: parsed.batchSize } : {}),
+        onProgress: ({ checked, total }) => {
+          if (due()) io.stderr(`rechecking   ${checked} of ${total} balance(s)`);
+        },
+      },
+    );
     if (!recheck.verified) {
       throw new SnapshotError(
         "E_UNVERIFIED",
@@ -227,6 +303,7 @@ async function runDistribute(parsed: Parsed, io: CliIo): Promise<number> {
     }
     // Every balance has now been checked against the chain, whatever the file's own check covered.
     snapshot = { ...snapshot, verification: recheck };
+    decimalsFrom = recheck.decimalsFrom;
   }
   const decimals = parsed.decimals;
   const distribution = buildDistribution(snapshot, {
@@ -248,7 +325,9 @@ async function runDistribute(parsed: Parsed, io: CliIo): Promise<number> {
   summary.push(
     parsed.offline
       ? "rechecked    no (--offline): the snapshot file is trusted as written"
-      : `rechecked    yes: all ${snapshot.holders.length} balance(s)${snapshot.classified ? ", contract flags" : ""} and totalSupply match the chain`,
+      : `rechecked    yes: all ${snapshot.holders.length} balance(s)${snapshot.classified ? ", contract flags" : ""}` +
+          `${decimalsFrom === "token" ? ", decimals" : ""} and totalSupply match the chain` +
+          (decimalsFrom === "token" ? "" : "; the token has no decimals(), so --snapshot-decimals was used"),
   );
   if (parsed.out !== undefined) {
     for (const line of summary) io.stdout(line);
@@ -320,6 +399,105 @@ function rpcOptions(parsed: Parsed, io: CliIo): RpcOptions {
   return { urls: [...parsed.rpc], ...(io.fetch !== undefined ? { fetch: io.fetch } : {}) };
 }
 
+/** True the first time it is asked after `interval` has passed, so a quick run prints nothing. */
+function every(io: CliIo, interval: number): () => boolean {
+  const now = io.now ?? Date.now;
+  let last = now();
+  return () => {
+    const time = now();
+    if (time - last < interval) return false;
+    last = time;
+    return true;
+  };
+}
+
+/**
+ * Whether two paths name the same file: the same file on disk (a hard link included), or the same
+ * place once resolved against the working directory with every symlink followed, the file's own and
+ * its folders', even a link whose target does not exist yet. Letter case is ignored where the file
+ * system usually does.
+ */
+async function samePath(a: string, b: string): Promise<boolean> {
+  const [first, second] = await Promise.all([stat(resolve(a)).catch(() => null), stat(resolve(b)).catch(() => null)]);
+  if (first !== null && second !== null && first.dev === second.dev && first.ino === second.ino) return true;
+  const fold = (path: string): string => (process.platform === "darwin" || process.platform === "win32" ? path.toLowerCase() : path);
+  return fold(await canonicalPath(a)) === fold(await canonicalPath(b));
+}
+
+/** Where `path` leads: its real path, or for a file not created yet, its target followed link by link. */
+async function canonicalPath(path: string, hops = 0): Promise<string> {
+  const full = resolve(path);
+  try {
+    return await realpath(full);
+  } catch {
+    // A dangling link still decides where a write lands, so it is followed by hand.
+    const link = await lstat(full).catch(() => null);
+    if (link?.isSymbolicLink() === true && hops < 40) return canonicalPath(resolve(dirname(full), await readlink(full)), hops + 1);
+    const folder = await realpath(dirname(full)).catch(() => dirname(full));
+    return resolve(folder, basename(full));
+  }
+}
+
+/** The saved checkpoint, or `undefined` when there is no file yet. */
+async function loadCheckpoint(io: CliIo, path: string): Promise<SnapshotCheckpoint | undefined> {
+  let text: string;
+  try {
+    text = await read(io)(path);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") return undefined;
+    throw error;
+  }
+  return parseCheckpoint(text);
+}
+
+/**
+ * Saves the first checkpoint, then one per interval; `flush` saves the latest unsaved one. A save that
+ * fails (a full disk, a lost permission) is reported once and the replay goes on: the next interval
+ * tries again, and the last save that worked stands.
+ */
+function checkpointSaver(io: CliIo, path: string) {
+  const due = every(io, CHECKPOINT_INTERVAL);
+  let saved = false;
+  let warned = false;
+  let pending: (() => SnapshotCheckpoint) | undefined;
+  // Written beside the file and renamed over it, so an interruption mid-write keeps the old one.
+  const save = async (checkpoint: SnapshotCheckpoint): Promise<void> => {
+    const data = serializeCheckpoint(checkpoint);
+    if (io.writeFile !== undefined) return io.writeFile(path, data);
+    await writeFile(`${path}.tmp`, data);
+    await rename(`${path}.tmp`, path);
+  };
+  const flush = async (): Promise<void> => {
+    const current = pending;
+    if (current === undefined) return;
+    saved = true;
+    await save(current());
+    // Cleared only once written, so a save that failed is tried again by the next flush, the one on
+    // an interruption included. A later batch replaces it in the meantime, never a stale one reused.
+    if (pending === current) pending = undefined;
+  };
+  return {
+    flush,
+    onCheckpoint: async ({ checkpoint }: { checkpoint: () => SnapshotCheckpoint }) => {
+      pending = checkpoint;
+      if (!saved || due()) {
+        try {
+          await flush();
+        } catch (error) {
+          if (!warned) {
+            warned = true;
+            io.stderr(`checkpoint   not saved to ${path} (${error instanceof Error ? error.message : String(error)}); the replay goes on`);
+          }
+        }
+      }
+    },
+  };
+}
+
+function remove(io: CliIo): (path: string) => Promise<void> {
+  return io.removeFile ?? ((path: string) => rm(path, { force: true }));
+}
+
 function read(io: CliIo): (path: string) => Promise<string> {
   return io.readFile ?? ((path: string) => readFile(path, "utf8"));
 }
@@ -342,6 +520,9 @@ function parse(argv: readonly string[], env: Record<string, string | undefined>)
       block: { type: "string" },
       "from-block": { type: "string" },
       decimals: { type: "string" },
+      "snapshot-decimals": { type: "string" },
+      "batch-size": { type: "string" },
+      checkpoint: { type: "string" },
       sample: { type: "string" },
       classify: { type: "boolean", default: false },
       out: { type: "string" },
@@ -378,6 +559,9 @@ function parse(argv: readonly string[], env: Record<string, string | undefined>)
     ...(values.block !== undefined ? { block: blockArgument(values.block) } : {}),
     ...(values["from-block"] !== undefined ? { fromBlock: integer(values["from-block"], "--from-block") } : {}),
     ...(values.decimals !== undefined ? { decimals: integer(values.decimals, "--decimals") } : {}),
+    ...(values["snapshot-decimals"] !== undefined ? { snapshotDecimals: integer(values["snapshot-decimals"], "--snapshot-decimals") } : {}),
+    ...(values["batch-size"] !== undefined ? { batchSize: integer(values["batch-size"], "--batch-size") } : {}),
+    ...(values.checkpoint !== undefined ? { checkpoint: values.checkpoint } : {}),
     offline: values.offline === true,
     ...(values.sample !== undefined ? { sample: values.sample === "all" ? "all" : integer(values.sample, "--sample") } : {}),
     ...(values.out !== undefined ? { out: values.out } : {}),

@@ -76,7 +76,7 @@ describe("dapp-stats CLI", () => {
     expect(JSON.parse(withoutFlag.out[0] ?? "").days.at(-1).holders).toBeNull();
   });
 
-  it("names every configured endpoint as the source, by origin only, since any of them may have answered", async () => {
+  it("names every configured endpoint as the source, by position, since any of them may have answered", async () => {
     const { out, io: streams } = io(scenario().fetch);
     const code = await runDappStats(
       [DEFAULT_ADDRESS, "--rpc", "https://a.example/KEY-ONE", "--rpc", "https://b.example/KEY-TWO", "--out", "/tmp/out", "--from", "0", "--json"],
@@ -84,7 +84,7 @@ describe("dapp-stats CLI", () => {
     );
     expect(code).toBe(0);
     expect(out[0]).not.toMatch(/KEY-ONE|KEY-TWO/);
-    expect(JSON.parse(out[0] ?? "").days[0].source.rpc).toBe("https://a.example, https://b.example");
+    expect(JSON.parse(out[0] ?? "").days[0].source.rpc).toBe("endpoint-1, endpoint-2");
   });
 
   it("exits 1 when --from-is-creation is given without --from", async () => {
@@ -209,5 +209,18 @@ describe("dapp-stats CLI", () => {
 
     expect(await runDappStats(["--help"], streams)).toBe(0);
     expect(out).toEqual([USAGE]);
+  });
+
+  it("does not echo secret-bearing argument values in usage errors", async () => {
+    const chain = scenario();
+    for (const argv of [
+      [DEFAULT_ADDRESS, "https://rpc.example/team node/PRIVATE_TOKEN", "--out", "/tmp/out"],
+      [DEFAULT_ADDRESS, "--network", "https://rpc.example/team node/PRIVATE_TOKEN", "--out", "/tmp/out"],
+      [DEFAULT_ADDRESS, "--out", "/tmp/out", "--days", "https://rpc.example/team node/PRIVATE_TOKEN"],
+    ]) {
+      const { err, io: streams } = io(chain.fetch);
+      expect(await runDappStats(argv, streams)).toBe(1);
+      expect(err.join("\n")).not.toContain("PRIVATE_TOKEN");
+    }
   });
 });

@@ -80,6 +80,41 @@ function variants(value: string): string[] {
   return [...out];
 }
 
+/** Headers that describe the request rather than authorise it. */
+const PLAIN_HEADERS = new Set(["accept", "content-type", "user-agent"]);
+
+/**
+ * The values of request headers that could carry a credential (`x-api-key`, `authorization`, …):
+ * each whole value, each word after the first (`Bearer <token>`), and the parts of a `Basic` value
+ * once decoded. Headers that only describe the request are left out.
+ */
+export function secretsFromHeaders(headers: readonly (Record<string, string> | undefined)[]): string[] {
+  const found = new Set<string>();
+  const add = (value: string): void => {
+    if (value.length >= MIN_SECRET) found.add(value);
+  };
+  for (const record of headers) {
+    for (const [name, raw] of Object.entries(record ?? {})) {
+      if (PLAIN_HEADERS.has(name.toLowerCase()) || typeof raw !== "string") continue;
+      const value = raw.trim();
+      add(value);
+      const words = value.split(/\s+/);
+      for (const word of words.slice(1)) add(word);
+      if (words.length === 2 && /^basic$/i.test(words[0] as string)) {
+        let decoded = "";
+        try {
+          decoded = atob(words[1] as string);
+        } catch {
+          // Not base64 after all; the raw value is already collected.
+        }
+        add(decoded);
+        for (const part of decoded.split(":")) add(part);
+      }
+    }
+  }
+  return [...found].sort((a, b) => b.length - a.length);
+}
+
 /** Every character that would otherwise be a regular-expression operator. */
 const REGEX_SPECIAL = /[.*+?^${}()|[\]\\]/g;
 

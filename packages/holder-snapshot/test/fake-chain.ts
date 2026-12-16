@@ -8,6 +8,9 @@
  *
  * Every address below is synthetic.
  */
+import { decodeFunctionData, encodeFunctionResult, multicall3Abi } from "viem";
+import { MULTICALL3 } from "../src/multicall.js";
+import { MULTICALL3_RUNTIME } from "../src/multicall3-runtime.js";
 import { TRANSFER_TOPIC } from "../src/transfers.js";
 import { ZERO_ADDRESS, type Address, type Hex } from "../src/hex.js";
 
@@ -29,6 +32,14 @@ export interface FakeChainOptions {
   /** The token has code from this block on. Default 10. */
   creationBlock?: number;
   decimals?: number | null;
+  /** `decimals()` reverts instead of answering. */
+  decimalsReverts?: boolean;
+  /** Whether Multicall3 is deployed. `"impostor"` puts other code at its address. Default false. */
+  multicall?: boolean | "impostor";
+  /** Most calls one `aggregate3` may carry before the endpoint refuses it. */
+  maxBatch?: number;
+  /** `eth_getLogs` fails for a range reaching this block, as an endpoint that stops answering would. */
+  logsFailFrom?: number;
   transfers?: readonly FakeTransfer[];
   /** Other addresses with code: a liquidity pool, a vault. */
   contracts?: readonly Address[];
@@ -102,6 +113,7 @@ export function fakeChain(options: FakeChainOptions = {}): { fetch: typeof globa
       case "eth_getCode": {
         const address = String(body.params[0]).toLowerCase();
         const n = at(body.params[1]);
+        if (address === MULTICALL3) return ok(options.multicall === true ? MULTICALL3_RUNTIME : options.multicall === "impostor" ? "0x6080" : "0x");
         if (address === TOKEN.toLowerCase()) return ok(n >= creation ? "0x6080" : "0x");
         return ok(contracts.has(address) ? "0x6080" : "0x");
       }
@@ -109,6 +121,7 @@ export function fakeChain(options: FakeChainOptions = {}): { fetch: typeof globa
         const filter = (body.params[0] ?? {}) as Record<string, unknown>;
         const from = Number(filter["fromBlock"]);
         const to = Number(filter["toBlock"]);
+        if (options.logsFailFrom !== undefined && to >= options.logsFailFrom) return fail(-32000, "backend unavailable");
         if (options.maxLogSpan !== undefined && to - from + 1 > options.maxLogSpan) return fail(-32005, "exceed maximum block range");
         const logs = transfers
           .map((t, index) => ({ t, index }))
@@ -128,15 +141,28 @@ export function fakeChain(options: FakeChainOptions = {}): { fetch: typeof globa
       case "eth_call": {
         const call = body.params[0] as { to: string; data: string };
         const n = at(body.params[1]);
+        const balanceOf = (data: string): string => {
+          const address = `0x${data.slice(-40)}`.toLowerCase() as Address;
+          const override = Object.entries(options.balanceOverrides ?? {}).find(([key]) => key.toLowerCase() === address);
+          return word(override !== undefined ? override[1] : balanceAt(address, n));
+        };
+        if (call.to.toLowerCase() === MULTICALL3 && options.multicall === true) {
+          // Decoded and encoded by viem, so the package's own encoding is checked against it.
+          const { args } = decodeFunctionData({ abi: multicall3Abi, data: call.data as Hex });
+          const batch = args?.[0] as readonly { target: string; callData: string }[];
+          if (options.maxBatch !== undefined && batch.length > options.maxBatch) return fail(-32000, "out of gas");
+          const result = batch.map((entry) => ({
+            success: entry.target.toLowerCase() === TOKEN.toLowerCase(),
+            returnData: balanceOf(entry.callData) as Hex,
+          }));
+          return ok(encodeFunctionResult({ abi: multicall3Abi, functionName: "aggregate3", result }));
+        }
         if (call.to.toLowerCase() !== TOKEN.toLowerCase()) return ok("0x");
         const selector = call.data.slice(0, 10);
+        if (selector === "0x313ce567" && options.decimalsReverts === true) return fail(3, "execution reverted");
         if (selector === "0x18160ddd") return ok(word(options.supplyOverride ?? supplyAt(n)));
         if (selector === "0x313ce567") return options.decimals === null ? ok("0x") : ok(word(BigInt(options.decimals ?? 18)));
-        if (selector === "0x70a08231") {
-          const address = `0x${call.data.slice(-40)}`.toLowerCase() as Address;
-          const override = Object.entries(options.balanceOverrides ?? {}).find(([key]) => key.toLowerCase() === address);
-          return ok(word(override !== undefined ? override[1] : balanceAt(address, n)));
-        }
+        if (selector === "0x70a08231") return ok(balanceOf(call.data));
         return ok("0x");
       }
       default:

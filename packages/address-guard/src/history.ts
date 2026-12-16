@@ -54,6 +54,11 @@ export interface HistoryEvent {
 export interface SourceInfo {
   kind: "indexer" | "rpc";
   /**
+   * The chain the events were read from. `rpcLogSource` always sets it. Optional so that an
+   * adapter of your own need not.
+   */
+  chainId?: number;
+  /**
    * Origin of the **first endpoint configured** for this fetch, passed through `redactEndpoint`
    * so a keyed URL never reaches a log.
    *

@@ -20,6 +20,7 @@ export {
   verifyBalances,
   type BalanceMismatch,
   type FetchTransfersOptions,
+  type ReplayFromChainOptions,
   type Verification,
   type VerifyOptions,
 } from "./chain.js";
@@ -32,11 +33,15 @@ export {
   takeSnapshot,
   type FromBlockOrigin,
   type Recheck,
+  type RecheckExpectation,
+  type RecheckOptions,
   type Snapshot,
   type SnapshotHolder,
   type SnapshotOptions,
   type SnapshotSource,
 } from "./snapshot.js";
+export { CHECKPOINT_FORMAT, parseCheckpoint, serializeCheckpoint, type SnapshotCheckpoint } from "./checkpoint.js";
+export { MULTICALL3 } from "./multicall.js";
 export { buildDistribution, type Distribution, type DistributionOptions } from "./distribute.js";
 export { forEachConcurrently } from "./concurrency.js";
 export { redactEndpoints, redactSecrets, secretsFromEndpoints } from "./redact.js";

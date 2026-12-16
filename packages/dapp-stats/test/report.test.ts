@@ -239,7 +239,7 @@ describe("computeReport", () => {
     expect(report.days[0]).toMatchObject({ holders: 0, holdersAsOfBlock: 0 });
   });
 
-  it("cuts a URL sourceLabel to its origin so a keyed endpoint never reaches the report, and keeps a plain name", async () => {
+  it("replaces a URL sourceLabel that is not an endpoint with <url> so a key never reaches the report, and keeps a plain name", async () => {
     const keyed = await computeReport({
       rpc: makeRpc(),
       address: DEFAULT_ADDRESS,
@@ -249,7 +249,7 @@ describe("computeReport", () => {
     });
     const serialized = JSON.stringify(keyed);
     for (const secret of ["SECRET-KEY", "ALSO-SECRET", "LOGIN-NAME", "LOGIN-PASS"]) expect(serialized).not.toContain(secret);
-    expect(keyed.days[0]!.source.rpc).toBe("https://rpc.example:8545");
+    expect(keyed.days[0]!.source.rpc).toBe("<url>");
 
     const several = await computeReport({
       rpc: makeRpc(),
@@ -258,9 +258,22 @@ describe("computeReport", () => {
       fromBlock: 0,
       now: () => NOW_MS,
     });
-    expect(several.days[0]!.source.rpc).toBe("https://a.example, https://b.example");
+    expect(several.days[0]!.source.rpc).toBe("<url>, <url>");
 
     const named = await computeReport({ rpc: makeRpc(), address: DEFAULT_ADDRESS, sourceLabel: "my node", fromBlock: 0, now: () => NOW_MS });
     expect(named.days[0]!.source.rpc).toBe("my node");
+  });
+
+  it("verifies chain id before reading toBlock or creation block", async () => {
+    const chain = createFakeChain({ head: 50, transfers: [], transactions: new Map() });
+    const methods: string[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { method: string };
+      methods.push(body.method);
+      return chain.fetch(input, init);
+    };
+    const rpc = createRpc({ urls: "http://a", fetch });
+    await computeReport({ rpc, address: DEFAULT_ADDRESS, fromBlock: 0, now: () => NOW_MS });
+    expect(methods[0]).toBe("eth_chainId");
   });
 });

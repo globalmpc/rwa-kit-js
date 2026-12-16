@@ -16,11 +16,14 @@ export function memoryIo(fetchImpl?: typeof globalThis.fetch): { out: string[]; 
       ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
       readFile: async (path: string) => {
         const text = files.get(path);
-        if (text === undefined) throw new Error(`ENOENT: ${path}`);
+        if (text === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
         return text;
       },
       writeFile: async (path: string, data: string) => {
         files.set(path, data);
+      },
+      removeFile: async (path: string) => {
+        files.delete(path);
       },
     },
   };

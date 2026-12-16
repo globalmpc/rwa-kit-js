@@ -1,3 +1,4 @@
+export { connectSameChain } from "./endpoints.js";
 export { StatsError, type StatsErrorCode } from "./errors.js";
 export { computeReport, type ReportOptions } from "./report.js";
 export type { BlockRange, DayRecord, DayStage, GasSplit, Report, Source } from "./schema.js";

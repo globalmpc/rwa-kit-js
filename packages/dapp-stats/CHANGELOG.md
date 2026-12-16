@@ -6,6 +6,39 @@ All notable changes to `@globalmpc/dapp-stats` are recorded here. The format fol
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `computeReport` refuses a client with more than one endpoint unless it was built by
+  `connectSameChain`, which checks that every endpoint serves the same chain.
+- Reports name endpoints by position (`endpoint-1`) instead of by origin, because a provider key can
+  sit anywhere in an address. In `sourceLabel`, one of the client's endpoint addresses is replaced
+  with its position name and any other URL with `<url>`. `sourceLabel` is now optional. The command
+  line still names the built-in public endpoints by host.
+- The command line asks every endpoint for its chain id before reading; reachable endpoints must
+  agree, while unreachable ones are checked when first used (failing if none answer).
+- README: the install line includes `@globalmpc/evm-log-walker`, and the Node.js requirement and
+  `computeReport` options are documented.
+
+### Added
+
+- `connectSameChain`: builds a client whose endpoints are checked to serve one chain, are asked
+  again whenever the client fails over to one, and are named by position, with keys masked in
+  errors.
+- `--source-label` on the command line.
+- `examples/offline.mjs`, shipped with the package, and a `coverage` script.
+
+### Fixed
+
+- With fallback endpoints, one on another chain could be read into a report labelled with the
+  first one's chain id.
+- A provider key could reach stderr or the published report: repeated in a provider's error, in an
+  endpoint's subdomain, or in a `sourceLabel` URL containing a comma or an apostrophe. Keys are now
+  masked in every error `computeReport` throws.
+- `days` of 0, a negative number or a fraction is refused as `E_INVALID_ARGUMENT`, and `--days`
+  beyond the safe integer range is a usage error before any endpoint is asked.
+- A contract with four-topic `Transfer` events (ERC-721) fails at the first such batch with
+  `E_UNSUPPORTED_CONTRACT`, instead of `E_MALFORMED_TRANSFER` after the whole walk.
+
 ## [0.1.1] - 2026-10-31
 
 ### Changed

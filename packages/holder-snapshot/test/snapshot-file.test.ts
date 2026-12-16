@@ -81,7 +81,7 @@ describe("distribute rechecks the file against the chain", () => {
     run.files.set("snap.json", await saved());
     const code = await runHolderSnapshot(["distribute", "--token", TOKEN, "--snapshot", "snap.json", "--pool", "100", "--decimals", "6", "--rpc", "https://r.example"], run.io);
     expect(code).toBe(EXIT.OK);
-    expect(run.err).toContain("rechecked    yes: all 4 balance(s) and totalSupply match the chain");
+    expect(run.err).toContain("rechecked    yes: all 4 balance(s), decimals and totalSupply match the chain");
   });
 
   it("needs an endpoint unless --offline is said explicitly", async () => {
