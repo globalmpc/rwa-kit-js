@@ -9,8 +9,10 @@ Watch hot wallets for the signs of a takeover, block by block: an EIP-7702 deleg
 ![Animated walkthrough: eight steps showing the wallets to watch, the endpoints, each endpoint read at its own head, the delegation check, the nonce check, outflow windows, the alarm rule across endpoints, and the alert sent](doc/how-it-works.gif)
 
 ```sh
-npm install @globalmpc/hot-wallet-watch
+npm install @globalmpc/hot-wallet-watch @globalmpc/evm-log-walker
 ```
+
+`@globalmpc/evm-log-walker` provides `createRpc`, which builds the endpoint clients in the example below. The command line needs only this package; install both anyway, because pnpm does not let your code import a package you did not install yourself.
 
 ## Why
 
@@ -125,6 +127,69 @@ Amounts are decimal strings in base units. `expectedNonce` cannot be written in 
 - `WalletSpec`: `{ address, label?, delegates?, contract?, frozen?, expectedNonce?, outflow?, tokens? }`. Unknown keys are refused.
 - `configFromJson(text)`: the CLI's config format.
 - `classifyCode(code)`: `none`, `delegated` (with the delegate) or `contract`.
+- `SEVERITY`: each alert `kind` mapped to its severity, as in [What it raises](#what-it-raises). To find which kinds should page someone, use `Object.entries(SEVERITY).filter(([, severity]) => severity === "critical").map(([kind]) => kind)`.
+- Types: `Alert`, `AlertKind`, `Severity`, `Report`, `WalletReport`, `Watcher`, `WatcherOptions`, `WatchOptions`, `WalletSpec`, `OutflowLimit`, `TokenWatch`, `Address`, `Hex`, `CodeState`, `WatchErrorCode`.
+
+## Errors
+
+A configuration mistake throws `WatchError`, with a stable `code` to branch on instead of the message. Its one code:
+
+| Code | Meaning |
+|---|---|
+| `E_INVALID_ARGUMENT` | An option, wallet spec or config file is malformed: an unknown key, a bad address, a negative or fractional number, a timer above 2,147,483,647 ms, a missing `onAlert`. The message names the field, and for an unknown key it includes the key as written, so do not log it where a credential in a misplaced key would be kept. Nothing is watched under a configuration that could not be read. |
+
+`configFromJson`, `createWatcher` and `watch` throw it before any endpoint is called. Each checks its own part, so a configuration is fully checked only after all of them have run:
+
+1. `configFromJson` reads the JSON and checks its shape: the top-level keys, that the numbers are numbers, and the `outflow` limits. It does not check wallet addresses, `intervalMs` or `repeatAfterMs`; a config it accepts can still be rejected later.
+2. `createRpc`, from `@globalmpc/evm-log-walker`, checks each endpoint URL. It throws that package's `WalkerError`, with the same code `E_INVALID_ARGUMENT`, for a URL that is not `http(s)`.
+3. `createWatcher` checks the endpoints, chain id, wallets (addresses included) and the other watcher options.
+4. `watch` runs the same check, then also checks `onAlert`, `onReport`, `intervalMs`, `repeatAfterMs` and `callbackTimeoutMs`. Only `watch` checks the timers, so pass the whole configuration to it, as the CLI does.
+
+Once watching, nothing the chain or an endpoint does throws: failures become alerts (`endpoint-failed`, `wallet-unreadable`, `no-endpoint`, …).
+
+```ts
+import { createRpc, WalkerError } from "@globalmpc/evm-log-walker";
+import { configFromJson, watch, WatchError } from "@globalmpc/hot-wallet-watch";
+
+const stop = new AbortController();
+
+try {
+  const config = configFromJson(text);
+  // Resolves when `stop` aborts. A configuration mistake rejects at once, before any endpoint is called.
+  await watch({
+    endpoints: config.rpc.map((url) => createRpc({ urls: url, retries: 0, timeoutMs: 5_000 })),
+    chainId: config.chainId ?? 56,
+    wallets: config.wallets,
+    ...(config.intervalMs === undefined ? {} : { intervalMs: config.intervalMs }),
+    ...(config.repeatAfterMs === undefined ? {} : { repeatAfterMs: config.repeatAfterMs }),
+    ...(config.maxLagBlocks === undefined ? {} : { maxLagBlocks: config.maxLagBlocks }),
+    signal: stop.signal,
+    onAlert: (alert) => console.log(JSON.stringify(alert)),
+  });
+} catch (error) {
+  if ((error instanceof WatchError || error instanceof WalkerError) && error.code === "E_INVALID_ARGUMENT") {
+    console.error(`fix the config: ${error.code}`); // the message can echo an unknown key as written, so log the code only
+  } else {
+    throw error;
+  }
+}
+```
+
+## Offline example
+
+The package ships a script and a config in `examples/`. The script runs one pass against an in-memory chain on which one wallet carries a delegation nobody approved, prints the alert, and shows a config mistake caught as a `WatchError`. It needs no endpoint. After installing, from your project folder:
+
+```sh
+node node_modules/@globalmpc/hot-wallet-watch/examples/check.mjs
+```
+
+```
+CRITICAL delegated: relayer is delegated to 0x6666666666666666666666666666666666666666, which is not an allowed delegate: that contract now controls the wallet
+"delegated" is always critical
+refused config: config has an unknown key "chain"; allowed: rpc, chainId, wallets, intervalMs, repeatAfterMs, maxLagBlocks
+```
+
+`examples/watch.json` is the config from [Command line](#command-line), with made-up addresses.
 
 ## What it does not do
 
@@ -138,7 +203,8 @@ Amounts are decimal strings in base units. `expectedNonce` cannot be written in 
 ## Development
 
 ```sh
-pnpm --filter @globalmpc/hot-wallet-watch check   # typecheck, test, build
+pnpm --filter @globalmpc/hot-wallet-watch check      # typecheck, test, build
+pnpm --filter @globalmpc/hot-wallet-watch coverage   # tests with a coverage report in coverage/
 ```
 
 Tests run against in-memory chains; nothing touches the network.

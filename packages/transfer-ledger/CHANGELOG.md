@@ -6,6 +6,63 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Fixed
+
+- Endpoints on different chains are refused. The client fails over between endpoints call by call,
+  so when the first endpoint failed, a fallback on another chain could serve that chain's transfers
+  and the round could be reported clean under the first one's chain id. The command line now asks
+  every endpoint its chain before reading, and stops with an error and no report unless all of them
+  answer with the same chain.
+- An API key is no longer printed. A key a provider repeated in an error message reached stderr;
+  every error message now names endpoints by position (`endpoint-1`) and masks every other part of
+  a supplied URL, whatever its letter case.
+- A keyed URL misplaced in any `--option=value` argument, not only `--rpc=`, is masked in a usage
+  error.
+- `connectSameChain` builds the client from the endpoints it checked: it copies the options before
+  the first request, so changing them while a check is pending no longer changes the client.
+- A key that the walker's 200-character cut of a provider's text left half-printed is masked:
+  before every `[truncated]` marker, including one quoted inside a longer error such as
+  `E_LOGS_UNAVAILABLE`, the longest prefix of a supplied secret that ends there is replaced. All
+  matches are found in the original text and masked together, so a whole key that ends at the cut
+  is never split into a masked and an unmasked part. Overlapping occurrences of a key with a
+  repeated pattern are masked whole, and a message with very many markers no longer makes
+  redaction fail.
+- URL-like text that `new URL` rejects (a bad port, say) is masked whole, and by its pieces, instead
+  of being left in a usage error.
+- A saved transfers file from an older version, whose source named an origin, is shown and written
+  again as `a saved transfers file`, so a keyed host name in it is no longer reproduced.
+  `parseSavedTransfers` does this, so library callers get the same label as the CLI.
+- A failed chain check names the endpoint by its position even when endpoints share an origin,
+  when the endpoint is malformed (no longer the one-endpoint client's `endpoint 1 of 1`), and when
+  the error names no endpoint at all, such as an unreadable chain id.
+
+### Changed
+
+- **Breaking:** `fetchTransfersByTransaction` and `fetchTransfersByRange` refuse an `Rpc` with more
+  than one endpoint unless it was built by `connectSameChain`. A single-endpoint `createRpc` client
+  works as before.
+- Reports and saved transfers files name endpoints by position (`endpoint-1, endpoint-2`), not by
+  origin, because some providers put the key in the host name.
+- README: the install line adds `@globalmpc/evm-log-walker`, which the code example imports; under
+  pnpm the example failed without it.
+
+### Added
+
+- `connectSameChain`: builds a client after checking that every endpoint serves the same chain.
+  When an endpoint fails, it throws a fresh error with the masked message and no cause, so the
+  stack and cause of the provider's error never carry an echoed key. Keys sent in request headers,
+  shared or per endpoint, are masked as well as those in URLs. The fresh error keeps its class: an
+  `RpcError` stays one, with `method`, `rpcCode`, `httpStatus` and `refused`, and its `url` is the
+  position label (`endpoint-2`).
+- `redactEndpoints`, `redactSecrets`, `secretsFromEndpoints` and `secretsFromHeaders`, for masking
+  endpoint URLs and request-header credentials in text.
+  `redactSecrets` ignores an empty or shorter-than-four-character secret. When endpoints share an
+  origin, `redactEndpoints` names the failing one by the position the walker reports.
+- `examples/`: a payout list, a saved round and a script that re-checks it offline.
+- A `coverage` script.
+
 ## [0.1.2] - 2026-12-07
 
 ### Fixed
@@ -46,6 +103,7 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
   for a keyed URL, from `TRANSFER_LEDGER_RPC`, and are reported by origin only.
 
 [Unreleased]: https://github.com/globalmpc/rwa-kit-js/commits/main
+[0.2.0]: https://www.npmjs.com/package/@globalmpc/transfer-ledger/v/0.2.0
 [0.1.2]: https://www.npmjs.com/package/@globalmpc/transfer-ledger/v/0.1.2
 [0.1.1]: https://www.npmjs.com/package/@globalmpc/transfer-ledger/v/0.1.1
 [0.1.0]: https://www.npmjs.com/package/@globalmpc/transfer-ledger/v/0.1.0

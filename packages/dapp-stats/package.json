@@ -1,6 +1,6 @@
 {
   "name": "@globalmpc/dapp-stats",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Compute a dApp's own activity numbers from chain data — daily transactions, active wallets, holders, return rate and the sponsored-vs-user-paid gas split — and publish them as dated JSON and a self-contained static page. Every figure carries the RPC source and block range it came from.",
   "keywords": [
     "evm",

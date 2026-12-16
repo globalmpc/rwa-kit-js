@@ -6,6 +6,8 @@ All notable changes to `@globalmpc/dapp-stats` are recorded here. The format fol
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Changed
 
 - **Breaking:** `computeReport` refuses a client with more than one endpoint unless it was built by
@@ -90,5 +92,6 @@ All notable changes to `@globalmpc/dapp-stats` are recorded here. The format fol
   README open alongside the printed report to understand what a number means.
 
 [Unreleased]: https://github.com/globalmpc/rwa-kit-js/commits/main
+[0.2.0]: https://www.npmjs.com/package/@globalmpc/dapp-stats/v/0.2.0
 [0.1.1]: https://www.npmjs.com/package/@globalmpc/dapp-stats/v/0.1.1
 [0.1.0]: https://www.npmjs.com/package/@globalmpc/dapp-stats/v/0.1.0

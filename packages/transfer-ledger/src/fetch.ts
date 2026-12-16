@@ -1,4 +1,5 @@
 import { collectLogs, type BlockTag, type Log, type Rpc } from "@globalmpc/evm-log-walker";
+import { assertSingleChain } from "./chain.js";
 import { forEachConcurrently } from "./concurrency.js";
 import { LedgerError } from "./errors.js";
 import { addressToTopic, hexToInt, isAddress, isTransactionHash, normalizeAddress, type Hex } from "./hex.js";
@@ -38,9 +39,11 @@ export interface TransactionSource {
  * Reads the token's `Transfer` logs from the receipts of the given transactions: the payout
  * round's multisend transactions, typically. One receipt per transaction, so an endpoint without
  * archive state or log history serves it as long as it keeps receipts. A reverted transaction is
- * reported with `succeeded: false` and contributes no transfers.
+ * reported with `succeeded: false` and contributes no transfers. A client with fallback endpoints
+ * must come from `connectSameChain`.
  */
 export async function fetchTransfersByTransaction(rpc: Rpc, source: TransactionSource): Promise<FetchedTransfers> {
+  assertSingleChain(rpc);
   const token = checkedAddress(source.token, "token");
   const payers = source.payers === undefined ? undefined : checkedPayers(source.payers);
   if (source.transactionHashes.length === 0) {
@@ -81,9 +84,11 @@ export interface RangeSource {
 
 /**
  * Reads every transfer of `token` sent by one of `payers` in a block range, through `evm-log-walker`'s
- * adaptive walk: for a round paid in many transactions whose hashes are not at hand.
+ * adaptive walk: for a round paid in many transactions whose hashes are not at hand. A client with
+ * fallback endpoints must come from `connectSameChain`.
  */
 export async function fetchTransfersByRange(rpc: Rpc, source: RangeSource): Promise<FetchedTransfers> {
+  assertSingleChain(rpc);
   const token = checkedAddress(source.token, "token");
   const payers = checkedPayers(source.payers);
   const { logs } = await collectLogs({

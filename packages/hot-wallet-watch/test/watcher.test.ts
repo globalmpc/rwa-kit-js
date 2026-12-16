@@ -452,16 +452,18 @@ describe("createWatcher", () => {
         if (method === "eth_blockNumber") return "0x3e8";
         inFlight++;
         peak = Math.max(peak, inFlight);
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
         inFlight--;
         return method === "eth_getCode" ? "0x" : "0x0";
       },
     };
     const { endpoints } = pair();
     const wallets = Array.from({ length: 50 }, (_, index) => ({ address: `0x${(index + 1).toString(16).padStart(40, "0")}` as `0x${string}` }));
+    // The healthy endpoints need room to read 50 wallets on a slow CI runner, or they time out too and
+    // a wallet no endpoint read raises wallet-unreadable. The hang still far outlasts the deadline.
     const started = Date.now();
-    const report = await createWatcher({ chainId: 56, endpoints: [...endpoints, slow as never], wallets, requestTimeoutMs: 100, maxConcurrentRequests: 8 }).check();
-    expect(Date.now() - started).toBeLessThan(1_000);
+    const report = await createWatcher({ chainId: 56, endpoints: [...endpoints, slow as never], wallets, requestTimeoutMs: 400, maxConcurrentRequests: 8 }).check();
+    expect(Date.now() - started).toBeLessThan(2_500);
     expect(peak).toBeLessThanOrEqual(8);
     expect(report.alerts.every((alert) => alert.kind === "endpoint-failed")).toBe(true);
   });

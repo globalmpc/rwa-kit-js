@@ -11,8 +11,10 @@ One multisend transaction can carry hundreds of token transfers. Anything that r
 ![Animated walkthrough: seven steps showing why one hash cannot identify a payment, the payout list, reading transfers, keeping only your payouts, matching lines to transfers, the findings, and gating the pipeline with an offline recheck](doc/how-it-works.gif)
 
 ```sh
-npm install @globalmpc/transfer-ledger
+npm install @globalmpc/transfer-ledger @globalmpc/evm-log-walker
 ```
+
+`@globalmpc/evm-log-walker` provides `createRpc` for code that reads the chain, as in [From code](#from-code). The command line and offline checks need only this package; install both anyway, because pnpm does not let your code import a package you did not install yourself.
 
 ## The payout list
 
@@ -49,7 +51,9 @@ Each `--tx` is read through its receipt: one call per transaction, so an endpoin
 transfer-ledger --intent q3.csv --decimals 18 --transfers q3-transfers.json
 ```
 
-`TRANSFER_LEDGER_RPC` (space-separated endpoints) is the place for a keyed URL: an argument is kept in shell history and shown to other users in the process list. Reports name endpoints by origin only, never a path or key. `--json` prints the full report instead of the summary.
+Repeat `--rpc` to add fallback endpoints. Before reading anything, the command asks every endpoint which chain it serves, and stops with an error and no report unless all of them answer with the same chain. A fallback on another chain could otherwise serve that chain's transfers into a round that reports clean.
+
+`TRANSFER_LEDGER_RPC` (space-separated endpoints) is the place for a keyed URL: an argument is kept in shell history and shown to other users in the process list. Reports and saved files name endpoints by position (`endpoint-1`), because some providers put the key in the host name. Error messages show the same labels and mask every other part of a supplied URL, including a key the provider repeats in its reply. `--json` prints the full report instead of the summary.
 
 Exit codes: **0** clean, **1** usage error, **2** the round could not be read (a malformed list, an endpoint failure), **3** the round is not clean.
 
@@ -59,7 +63,7 @@ A USDT multisend on BNB Chain: one transaction, 19 transfers to 19 recipients ([
 
 ```
 token        0x55d398326f99059ff775485246999027b3197955 (18 decimals), chain 56
-source       https://bsc-dataseed.bnbchain.org
+source       endpoint-1
 transactions 1 read
 intended     19 payment(s) to 19 recipient(s), total 1.083292339866071314
 paid         19 transfer(s), total 1.083292339866071314
@@ -75,6 +79,8 @@ overpaid    0x408ff6a3684b3887508f8cb30813c2fe94bfbbe9 intended 0.02, paid 0.025
 missing     0x000000000000000000000000000000000000dead 0.5 (intent line 20): no transfer found
 unexpected  0x1e1083f21359861b57fe526f949558b1c4c414cf 0.03359636780874656: not on the payout list, by 0xf420998b0c21b0ab1621985c395565bdb29a001483c40d27afd19e503c58c1ea#795
 ```
+
+Versions before 0.2.0 printed the endpoint's origin on the `source` line; it is shown here as later versions print it.
 
 Each finding names the list line and the exact transfer (`hash#logIndex`), so it can be looked up on an explorer. The 19 transfers were read identically from two independent endpoints. On the same day `bsc-rpc.publicnode.com` refused this receipt as an archive request and `bsc.drpc.org` answered with no receipt at all, so pick an endpoint that keeps receipts as old as the round.
 
@@ -109,9 +115,18 @@ const result = reconcile(intents, transfers); // pure and offline: no endpoint, 
 if (!result.clean) console.log(result.counts, result.findings);
 ```
 
+With fallback endpoints, build the client with `connectSameChain` instead of `createRpc`. The fetch functions refuse a client with several endpoints that it did not check:
+
+```js
+import { connectSameChain } from "@globalmpc/transfer-ledger";
+
+const { rpc, chainId } = await connectSameChain({ urls: ["https://bsc-dataseed.bnbchain.org", "https://bsc-rpc.publicnode.com"] });
+```
+
 | Function | Purpose |
 |---|---|
 | `parseIntentCsv(text, { decimals, round? })`, `parseIntentJson(…)` | The payout list as `Intent[]`, amounts in base units as `bigint`. |
+| `connectSameChain(options)` | An `Rpc` like `createRpc`, after checking that every endpoint answers on the same chain; returns `{ rpc, chainId }`. Required for a client with more than one endpoint. |
 | `fetchTransfersByTransaction(rpc, { token, payers?, transactionHashes })` | The token's transfers in those transactions, plus each transaction's status (a reverted one moved nothing). |
 | `fetchTransfersByRange(rpc, { token, payers, fromBlock, toBlock?, chunkSize? })` | Every transfer of the token sent by one of `payers` in a block range. |
 | `reconcile(intents, transfers)` | The comparison: `clean`, totals, per-recipient results, `findings`, `counts`. |
@@ -120,6 +135,7 @@ if (!result.clean) console.log(result.counts, result.findings);
 | `parseUnits(text, decimals)`, `formatUnits(value, decimals)` | Exact token-unit conversion; refuses anything it would have to round. |
 | `selectPayouts(transfers, payers)` | The payer rule above: the wallet's payouts, and a contract's only in the wallet's transactions. |
 | `transferKey(transfer)`, `uniqueTransfers(transfers)`, `decodeTransfer(log)` | Transfer identity and decoding. |
+| `redactEndpoints(text, urls)` | Masks every part of the given endpoint URLs in a message, naming each endpoint by position. Use it before logging an error. |
 
 ## Errors
 
@@ -127,10 +143,22 @@ All errors this package raises are `LedgerError` with a stable `code`; RPC failu
 
 | Code | Meaning |
 |---|---|
-| `E_INVALID_ARGUMENT` | An argument is unusable: a malformed address, hash or decimals. Nothing was sent. |
+| `E_INVALID_ARGUMENT` | An argument is unusable: a malformed address, hash or decimals, endpoints on different chains, or a client with fallback endpoints not built by `connectSameChain`. No transfers were read. |
 | `E_INTENT_FORMAT` | The payout list or a saved transfers file does not follow the format; the message names the line or entry. |
 | `E_MALFORMED_TRANSFER` | A log shaped like a `Transfer` did not decode. |
 | `E_MALFORMED_TX` | A receipt is missing or lacks a field this package needs. |
+
+## Offline example
+
+The package ships a payout list, a saved round and a script in `examples/`. The round pays one recipient twice. After installing, from your project folder (with pnpm, use `pnpm exec` in place of `npx`):
+
+```sh
+EXAMPLES=node_modules/@globalmpc/transfer-ledger/examples
+npx transfer-ledger --intent $EXAMPLES/payouts.csv --decimals 18 --transfers $EXAMPLES/q3-transfers.json   # exits 3: one duplicate
+node $EXAMPLES/check.mjs
+```
+
+Neither needs an endpoint.
 
 ## What it does not do
 
@@ -143,7 +171,8 @@ All errors this package raises are `LedgerError` with a stable `code`; RPC failu
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm --filter @globalmpc/transfer-ledger check   # typecheck, tests, build
+pnpm --filter @globalmpc/transfer-ledger check      # typecheck, tests, build
+pnpm --filter @globalmpc/transfer-ledger coverage   # tests with a coverage report in coverage/
 ```
 
 Tests run against an in-memory chain; nothing in the test suite touches the network.

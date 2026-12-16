@@ -1,5 +1,5 @@
 import { lstat, readFile, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { WalkerError, type BlockTag, type RpcOptions } from "@globalmpc/evm-log-walker";
 import type { AllocationMode } from "../allocate.js";
@@ -418,23 +418,31 @@ function every(io: CliIo, interval: number): () => boolean {
  * system usually does.
  */
 async function samePath(a: string, b: string): Promise<boolean> {
-  const [first, second] = await Promise.all([stat(resolve(a)).catch(() => null), stat(resolve(b)).catch(() => null)]);
+  // The raw paths go to the file system: `resolve` collapses `..` as text before any link is
+  // followed, so `link/../file` would be read as a sibling of `link` rather than of its target.
+  const [first, second] = await Promise.all([stat(a).catch(() => null), stat(b).catch(() => null)]);
   if (first !== null && second !== null && first.dev === second.dev && first.ino === second.ino) return true;
   const fold = (path: string): string => (process.platform === "darwin" || process.platform === "win32" ? path.toLowerCase() : path);
   return fold(await canonicalPath(a)) === fold(await canonicalPath(b));
 }
 
-/** Where `path` leads: its real path, or for a file not created yet, its target followed link by link. */
+/**
+ * Where `path` leads: its real path, or for a file not created yet, its target followed link by
+ * link, or its folder's real path with the file name added. `path` is used as given, never
+ * normalised first, because a `..` that follows a symlink means the link target's parent.
+ */
 async function canonicalPath(path: string, hops = 0): Promise<string> {
-  const full = resolve(path);
   try {
-    return await realpath(full);
+    return await realpath(path);
   } catch {
     // A dangling link still decides where a write lands, so it is followed by hand.
-    const link = await lstat(full).catch(() => null);
-    if (link?.isSymbolicLink() === true && hops < 40) return canonicalPath(resolve(dirname(full), await readlink(full)), hops + 1);
-    const folder = await realpath(dirname(full)).catch(() => dirname(full));
-    return resolve(folder, basename(full));
+    const link = await lstat(path).catch(() => null);
+    if (link?.isSymbolicLink() === true && hops < 40) {
+      const target = await readlink(path);
+      return canonicalPath(isAbsolute(target) ? target : `${dirname(path)}${sep}${target}`, hops + 1);
+    }
+    const folder = await realpath(dirname(path)).catch(() => resolve(dirname(path)));
+    return resolve(folder, basename(path));
   }
 }
 

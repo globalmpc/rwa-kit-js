@@ -1,12 +1,14 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { parseArgs } from "node:util";
-import { createRpc, fromQuantity, redactEndpoint, WalkerError, type BlockTag, type Rpc } from "@globalmpc/evm-log-walker";
+import { WalkerError, type BlockTag, type RpcOptions } from "@globalmpc/evm-log-walker";
 import { assertDecimals } from "../amount.js";
+import { connectSameChain } from "../chain.js";
 import { LedgerError } from "../errors.js";
 import { fetchTransfersByRange, fetchTransfersByTransaction, type TransactionStatus } from "../fetch.js";
 import { isAddress, isTransactionHash, normalizeAddress, type Hex } from "../hex.js";
 import { parseIntentCsv, parseIntentJson, type Intent } from "../intent.js";
+import { redactEndpoints } from "../redact.js";
 import { reconcile } from "../reconcile.js";
 import { buildReport, parseSavedTransfers, serializeTransfers, type Report, type ReportFinding } from "../report.js";
 import { selectPayouts, type Transfer } from "../transfers.js";
@@ -58,7 +60,8 @@ Options:
                         transactions where the wallet moved the token too.
                         Required with --from, recommended with --tx
   --round <name>       the round to check, when the intent file holds several
-  --rpc <url>          JSON-RPC endpoint; repeat to add fallbacks
+  --rpc <url>          JSON-RPC endpoint; repeat to add fallbacks. Every
+                        endpoint must answer and serve the same chain
   --save-transfers <file>  also write the transfers read, for an offline re-check
   --json               print the report as JSON instead of a summary
   -h, --help           show this help
@@ -67,6 +70,8 @@ Environment:
   ${ENDPOINT_VARIABLE}  endpoints separated by spaces, used when --rpc is absent.
                       Put a keyed URL here: an argument is kept in shell
                       history and shown to other users in the process list.
+                      Output names endpoints by position (endpoint-1) and
+                      masks every part of a supplied URL.
 
 Exit codes: 0 clean, 1 usage error, 2 the round could not be read,
 3 the round is not clean.`;
@@ -96,7 +101,7 @@ export async function runTransferLedger(argv: readonly string[], io: CliIo): Pro
     }
     parsed = result;
   } catch (error) {
-    io.stderr(error instanceof Error ? error.message : String(error));
+    io.stderr(redactEndpoints(error instanceof Error ? error.message : String(error), suppliedEndpoints(argv, io.env ?? {})));
     io.stderr("");
     io.stderr(USAGE);
     return EXIT.USAGE;
@@ -132,11 +137,16 @@ export async function runTransferLedger(argv: readonly string[], io: CliIo): Pro
     }
     return report.clean ? EXIT.CLEAN : EXIT.NOT_CLEAN;
   } catch (error) {
-    if (error instanceof LedgerError || error instanceof WalkerError) {
-      io.stderr(`${error.code}: ${error.message}`);
-    } else {
-      io.stderr(error instanceof Error ? error.message : String(error));
-    }
+    // The walker names an endpoint's origin in its errors, and a provider is free to echo the key
+    // it was sent, so no part of a supplied endpoint URL is printed: hosts become endpoint-N and
+    // everything beyond the origin is masked.
+    const message =
+      error instanceof LedgerError || error instanceof WalkerError
+        ? `${error.code}: ${error.message}`
+        : error instanceof Error
+          ? error.message
+          : String(error);
+    io.stderr(redactEndpoints(message, parsed.rpc));
     return EXIT.FAILED;
   }
 }
@@ -169,12 +179,14 @@ async function loadTransfers(parsed: ParsedCli, io: CliIo, read: (path: string) 
   }
 
   const token = parsed.token as Hex;
-  const rpcOptions: Parameters<typeof createRpc>[0] = { urls: parsed.rpc };
+  const rpcOptions: RpcOptions = { urls: parsed.rpc };
   if (io.fetch) rpcOptions.fetch = io.fetch;
-  const rpc: Rpc = createRpc(rpcOptions);
-  // Every configured endpoint: the client fails over per call, so any of them may have answered.
-  const source = [...new Set(parsed.rpc.map(redactEndpoint))].join(", ");
-  const chainId = fromQuantity(await rpc.call<unknown>("eth_chainId", []));
+  // Asks every endpoint its chain before reading: the client fails over per call, so a fallback on
+  // another chain would otherwise serve that chain's transfers under the first one's chain id.
+  const { rpc, chainId } = await connectSameChain(rpcOptions);
+  // Every configured endpoint, by position: any of them may have answered, and a keyed provider
+  // can put the key in the host itself, so even the origin is not printed.
+  const source = parsed.rpc.map((_url, index) => `endpoint-${index + 1}`).join(", ");
   if (parsed.source.kind === "tx") {
     const fetched = await fetchTransfersByTransaction(rpc, {
       token,
@@ -308,6 +320,16 @@ function parseCli(argv: readonly string[], env: Record<string, string | undefine
   if (values.round !== undefined) result.round = values.round;
   if (values["save-transfers"] !== undefined) result.saveTransfers = values["save-transfers"];
   return result;
+}
+
+/**
+ * Endpoint URLs the user may have supplied, for masking a usage error raised before the options
+ * were parsed: every argument that reads as a URL, the value of any `--option=value` argument (so a
+ * keyed URL misplaced in `--tx=` or `--token=` is masked too), and the endpoint variable.
+ */
+function suppliedEndpoints(argv: readonly string[], env: Record<string, string | undefined>): string[] {
+  const fromEnv = (env[ENDPOINT_VARIABLE] ?? "").split(/\s+/);
+  return [...argv.flatMap((arg) => [arg, arg.replace(/^--[^=\s]+=/, "")]), ...fromEnv].filter((value) => /^[a-z][a-z0-9+.-]*:\/\//i.test(value));
 }
 
 function address(value: string, flag: string): Hex {

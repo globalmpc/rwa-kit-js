@@ -6,6 +6,21 @@ All notable changes to `@globalmpc/hot-wallet-watch` are recorded here. The form
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-15
+
+### Added
+
+- README: an Errors section documenting `WatchError` and its code `E_INVALID_ARGUMENT`, which
+  functions throw it, and an example of handling it; the `SEVERITY` export and the exported types
+  in the API list.
+- `examples/`: a script that runs one pass against an in-memory chain and a sample config. Shipped
+  in the package.
+
+### Fixed
+
+- README: the install line adds `@globalmpc/evm-log-walker`, which the example imports; under pnpm
+  the example failed without it.
+
 ## [0.1.1] - 2026-12-07
 
 ### Changed
@@ -61,5 +76,6 @@ All notable changes to `@globalmpc/hot-wallet-watch` are recorded here. The form
   closes early.
 
 [Unreleased]: https://github.com/globalmpc/rwa-kit-js/commits/main
+[0.1.2]: https://www.npmjs.com/package/@globalmpc/hot-wallet-watch/v/0.1.2
 [0.1.1]: https://www.npmjs.com/package/@globalmpc/hot-wallet-watch/v/0.1.1
 [0.1.0]: https://www.npmjs.com/package/@globalmpc/hot-wallet-watch/v/0.1.0

@@ -148,6 +148,9 @@ importers:
       '@types/node':
         specifier: 22.20.4
         version: 22.20.4
+      '@vitest/coverage-v8':
+        specifier: 5.0.1
+        version: 5.0.1(vitest@5.0.1)
       typescript:
         specifier: 5.9.3
         version: 5.9.3

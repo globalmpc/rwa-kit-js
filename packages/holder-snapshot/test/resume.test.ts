@@ -1,5 +1,5 @@
 /** An interrupted snapshot continues from a checkpoint, and is verified like any other. */
-import { linkSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRpc } from "@globalmpc/evm-log-walker";
@@ -245,6 +245,28 @@ describe("--checkpoint", () => {
       await refused(checkpoint, join(dir, "latest.json"));
       linkSync(checkpoint, join(dir, "hard.json"));
       await refused(checkpoint, join(dir, "hard.json"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("follows a symlink before it collapses `..`, so a path through a link cannot hide the checkpoint", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "holder-snapshot-dotdot-"));
+    try {
+      mkdirSync(join(dir, "other", "dir"), { recursive: true });
+      mkdirSync(join(dir, "work"));
+      symlinkSync(join(dir, "other", "dir"), join(dir, "work", "alias"));
+      const checkpoint = join(dir, "other", "c.json");
+      const out = `${join(dir, "work", "alias")}/../c.json`;
+      const run = memoryIo(chain().fetch);
+      const same = argv.map((arg) => (arg === "c.json" ? checkpoint : arg === "snap.json" ? out : arg));
+      expect(await runHolderSnapshot(same, run.io)).toBe(EXIT.USAGE);
+      expect(run.err.join("\n")).toContain("--checkpoint and --out must name different files");
+      expect(run.files.size).toBe(0);
+
+      const elsewhere = argv.map((arg) => (arg === "c.json" ? join(dir, "work", "c.json") : arg === "snap.json" ? out : arg));
+      const other = memoryIo(chain().fetch);
+      expect(await runHolderSnapshot(elsewhere, other.io)).not.toBe(EXIT.USAGE);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

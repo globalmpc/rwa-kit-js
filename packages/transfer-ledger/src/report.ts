@@ -7,7 +7,7 @@ import type { Transfer } from "./transfers.js";
 
 // Bumped by hand alongside package.json's "version" at release time; recorded on every report so
 // a reader knows which rules produced it.
-const PACKAGE_VERSION = "0.1.1";
+const PACKAGE_VERSION = "0.2.0";
 
 /** An amount in a report: exact base units, plus the same value in token units for people. */
 export interface ReportAmount {
@@ -41,7 +41,7 @@ export interface Report {
   token: Hex;
   decimals: number;
   round?: string;
-  /** Where the transfers came from: endpoint origins (never a key), or a saved transfers file. */
+  /** Where the transfers came from: endpoints by position (`endpoint-1`), or a saved transfers file. */
   source: string;
   chainId?: number;
   /** The transactions read, with their status, when transfers were read by transaction hash. */
@@ -152,7 +152,22 @@ export function serializeTransfers(token: Hex, transfers: readonly Transfer[], s
   return JSON.stringify(saved, null, 2);
 }
 
-/** Reads a saved transfers file and checks every field; throws `E_INTENT_FORMAT` naming the entry. */
+const SAVED_SOURCE = "a saved transfers file";
+
+/**
+ * The source label of a saved file, as it may be printed or written again. Files made by this version
+ * name endpoints by position; older ones named an origin, which some providers use for the key, so
+ * anything but a positional label is replaced.
+ */
+function safeSavedSource(source: unknown): string {
+  return typeof source === "string" && /^endpoint-\d+(, endpoint-\d+)*$/.test(source) ? source : SAVED_SOURCE;
+}
+
+/**
+ * Reads a saved transfers file and checks every field; throws `E_INTENT_FORMAT` naming the entry.
+ * A `source` that is not a positional label (`endpoint-1, endpoint-2`), such as an origin written by
+ * an older version, comes back as `a saved transfers file`, so no caller reproduces a keyed host.
+ */
 export function parseSavedTransfers(text: string): { token: Hex; chainId?: number; source: string; payers?: Hex[]; transfers: Transfer[] } {
   let parsed: unknown;
   try {
@@ -197,7 +212,7 @@ export function parseSavedTransfers(text: string): { token: Hex; chainId?: numbe
   }
   const result: { token: Hex; chainId?: number; source: string; payers?: Hex[]; transfers: Transfer[] } = {
     token,
-    source: typeof file["source"] === "string" ? file["source"] : "a saved transfers file",
+    source: safeSavedSource(file["source"]),
     transfers,
   };
   if (typeof file["chainId"] === "number") result.chainId = file["chainId"];
