@@ -39,7 +39,7 @@ export function computeHolderCounts(
           if (next === 0n) balances.delete(transfer.from);
           else balances.set(transfer.from, next);
         }
-        if (transfer.to !== ZERO_ADDRESS) {
+        if (transfer.to !== ZERO_ADDRESS && transfer.value > 0n) {
           balances.set(transfer.to, (balances.get(transfer.to) ?? 0n) + transfer.value);
         }
       }
