@@ -6,6 +6,13 @@ All notable changes to `@globalmpc/dapp-stats` are recorded here. The format fol
 
 ## [Unreleased]
 
+### Fixed
+
+- `computeHolderCounts` no longer counts zero-value transfers as creating a holder. A zero
+  transfer, zero mint or zero self-transfer to an address with no balance used to leave a
+  zero-balance entry in the replay, inflating the published holder count. This mirrors the
+  `transfer.value > 0n` guard `holder-snapshot` already applies.
+
 ## [0.2.0] - 2026-12-15
 
 ### Changed
