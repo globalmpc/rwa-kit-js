@@ -230,7 +230,10 @@ describe("computeReport", () => {
     expect(partial.days[1]).toEqual(full.days[1]);
   });
 
-  it("keeps the other metrics when the block before the walk is unavailable", async () => {
+  it.each([
+    { reason: "missing", header: null },
+    { reason: "outside the Date range", header: { timestamp: "0x1fffffffffffff" } },
+  ])("keeps the other metrics when the preceding block timestamp is $reason", async ({ header }) => {
     const head = 7 * BLOCKS_PER_DAY + 100;
     const chain = createFakeChain({
       head, genesisTimestamp: GENESIS, blockTime: BLOCK_TIME,
@@ -243,7 +246,7 @@ describe("computeReport", () => {
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const body = JSON.parse(String(init?.body)) as { id: number; method: string; params: string[] };
       if (body.method === "eth_getBlockByNumber" && Number(body.params[0]) === 99) {
-        return Response.json({ jsonrpc: "2.0", id: body.id, result: null });
+        return Response.json({ jsonrpc: "2.0", id: body.id, result: header });
       }
       return chain.fetch(input, init);
     };

@@ -152,9 +152,9 @@ async function buildReport(options: ReportOptions): Promise<Report> {
     !startsAtCreation && fromBlock > 0 && computedDates[0] === firstDate &&
     boundaries.some(([n, rates]) => n >= firstPublished && rates[n] != null)
   ) {
-    // The preceding block must fall before the first date. If the endpoint
-    // cannot supply its header, withhold the affected rates conservatively.
-    const priorDate = await cache.timestamp(fromBlock - 1).then(utcDay, () => null);
+    // The preceding block must fall before the first date. Its header may
+    // be missing or its timestamp may be outside the supported Date range.
+    const priorDate = await cache.timestamp(fromBlock - 1).then(utcDay).catch(() => null);
     if (priorDate === null || priorDate >= firstDate) {
       for (const [n, rates] of boundaries) {
         if (n < rates.length) rates[n] = null;
