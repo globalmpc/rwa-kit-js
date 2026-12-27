@@ -75,8 +75,8 @@ export interface ReportOptions {
  * computed when the walk is known to start at the creation block (`fromBlock` omitted, or
  * `fromBlockIsCreation: true`): a replay that starts late can miss balances without any transfer
  * ever going negative, and would publish a plausible but too-low count. Otherwise
- * `holders`/`holdersAsOfBlock` are `null` for every day — every other figure (transactions, active
- * wallets, return rate, gas split) is unaffected.
+ * `holders`/`holdersAsOfBlock` are `null` for every day. A return rate also requires full coverage
+ * of the preceding UTC days, so a window that includes a partial first day yields `null`.
  *
  * Days run from the first day with a `Transfer` log to the UTC day of `toBlock`, so quiet recent
  * days are published as empty days rather than dropped.
@@ -143,6 +143,24 @@ async function buildReport(options: ReportOptions): Promise<Report> {
   }));
   const return7d = computeReturnRate(walletsByDay, 7);
   const return30d = computeReturnRate(walletsByDay, 30);
+
+  // Only the first rate in each window can depend on a partial first day.
+  // Skip the extra header read if neither rate will appear in the report.
+  const firstPublished = Math.max(0, computedDates.length - windowDays);
+  const boundaries = [[7, return7d], [30, return30d]] as const;
+  if (
+    !startsAtCreation && fromBlock > 0 && computedDates[0] === firstDate &&
+    boundaries.some(([n, rates]) => n >= firstPublished && rates[n] != null)
+  ) {
+    // The preceding block must fall before the first date. If the endpoint
+    // cannot supply its header, withhold the affected rates conservatively.
+    const priorDate = await cache.timestamp(fromBlock - 1).then(utcDay, () => null);
+    if (priorDate === null || priorDate >= firstDate) {
+      for (const [n, rates] of boundaries) {
+        if (n < rates.length) rates[n] = null;
+      }
+    }
+  }
 
   const days = buildDayRecords({
     dates: computedDates,

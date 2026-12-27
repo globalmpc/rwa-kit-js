@@ -195,6 +195,67 @@ describe("computeReport", () => {
     expect(report.days[0]!.stage).toBe("final");
   });
 
+  it.each([7, 30])("requires complete UTC days for the first %i-day return rate", async (window) => {
+    const start = BLOCKS_PER_DAY;
+    const noon = start + BLOCKS_PER_DAY / 2;
+    const target = start + window * BLOCKS_PER_DAY + 100;
+    const head = target + BLOCKS_PER_DAY;
+    // W1 returns after exactly one window. Starting at noon hides W1's morning
+    // activity, but W2's transfer still gives the first date a row.
+    const events: [number, Hex, Hex][] = [
+      [start + 100, H1, W1],
+      [noon, H2, W2],
+      [target, H3, W1],
+      [head, H4, W1],
+    ];
+    const chain = createFakeChain({
+      head, genesisTimestamp: GENESIS + 1, blockTime: BLOCK_TIME,
+      transfers: events.map(([blockNumber, transactionHash, to]) => ({
+        blockNumber, transactionHash, logIndex: 0, from: ZERO_ADDRESS, to, value: 1n,
+      })),
+      transactions: new Map(events.map(([blockNumber, hash, from]) => [hash, { blockNumber, from, gasPrice: 1n }])),
+    });
+    const rpc = createRpc({ urls: "http://a", fetch: chain.fetch });
+    const report = (fromBlock: number) => computeReport({
+      rpc, address: DEFAULT_ADDRESS, fromBlock, days: 2, now: () => (timestampOf(head) + 10) * 1000,
+    });
+    const field = window === 7 ? "return7d" : "return30d";
+
+    // The first block of a UTC day need not land exactly at midnight.
+    const full = await report(start);
+    expect(full.days.map((day) => day[field])).toEqual([1, 1]);
+    const partial = await report(noon);
+    expect(partial.days.map((day) => day[field])).toEqual([null, 1]);
+    expect(partial.days[0]).toEqual({ ...full.days[0], [field]: null });
+    expect(partial.days[1]).toEqual(full.days[1]);
+  });
+
+  it("keeps the other metrics when the block before the walk is unavailable", async () => {
+    const head = 7 * BLOCKS_PER_DAY + 100;
+    const chain = createFakeChain({
+      head, genesisTimestamp: GENESIS, blockTime: BLOCK_TIME,
+      transfers: [TRANSFERS[0]!, { ...TRANSFERS[2]!, blockNumber: head }],
+      transactions: new Map([
+        [H1, TRANSACTIONS.get(H1)!],
+        [H3, { ...TRANSACTIONS.get(H3)!, blockNumber: head }],
+      ]),
+    });
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { id: number; method: string; params: string[] };
+      if (body.method === "eth_getBlockByNumber" && Number(body.params[0]) === 99) {
+        return Response.json({ jsonrpc: "2.0", id: body.id, result: null });
+      }
+      return chain.fetch(input, init);
+    };
+    const rpc = createRpc({ urls: "http://a", fetch });
+    const options = { rpc, address: DEFAULT_ADDRESS, fromBlock: 100, days: 1 };
+    const unknown = await computeReport(options);
+    expect(unknown.days[0]).toMatchObject({ return7d: null, transactions: 1, activeWallets: 1 });
+    // If block 100 is the creation block, the same history is complete. W3 is new.
+    const known = await computeReport({ ...options, fromBlockIsCreation: true });
+    expect(known.days[0]!.return7d).toBe(0);
+  });
+
   it("fetches receipts only for the published days and the 30 days retention looks back over", async () => {
     // One transaction on day 0, one on day 40: with days: 1 only day 40's is ever needed.
     const head = 40 * BLOCKS_PER_DAY + 100;

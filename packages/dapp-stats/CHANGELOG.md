@@ -6,6 +6,11 @@ All notable changes to `@globalmpc/dapp-stats` are recorded here. The format fol
 
 ## [Unreleased]
 
+### Fixed
+
+- A walk starting partway through a UTC day could understate the first 7-day or 30-day wallet
+  return rate. Reports now show `null` for a rate that needs the missing part of that day.
+
 ## [0.2.0] - 2026-12-15
 
 ### Changed
