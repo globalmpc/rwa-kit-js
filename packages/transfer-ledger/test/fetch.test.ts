@@ -124,14 +124,82 @@ describe("a multisend contract that pulls the total in first", () => {
 });
 
 describe("a receipt with a malformed field", () => {
-  it("is E_MALFORMED_TX, the receipt code, so a caller can switch endpoints on it", async () => {
-    const fetch: typeof globalThis.fetch = async (_input, init) => {
+  type Receipt = Record<string, unknown> & { logs: Record<string, unknown>[] };
+
+  const topicOf = (a: string) => `0x${a.slice(2).padStart(64, "0")}`;
+  const validReceipt = (): Receipt => ({
+    transactionHash: hash(0xabc),
+    blockNumber: "0x64",
+    transactionIndex: "0x0",
+    status: "0x1",
+    logs: [
+      {
+        address: TOKEN,
+        topics: [TRANSFER_TOPIC, topicOf(PAYER), topicOf(address(1))],
+        data: `0x${(10n).toString(16).padStart(64, "0")}`,
+        blockNumber: "0x64",
+        blockHash: hash(999),
+        transactionHash: hash(0xabc),
+        transactionIndex: "0x0",
+        logIndex: "0x0",
+        removed: false,
+      },
+    ],
+  });
+
+  const fetchReceipt = (receipt: Receipt): typeof globalThis.fetch =>
+    async (_input, init) => {
       const { id } = JSON.parse(String(init?.body)) as { id: number };
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: { blockNumber: null, transactionIndex: "0x0", status: "0x1", logs: [] } }));
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: receipt }));
     };
-    await expect(fetchTransfersByTransaction(createRpc({ urls: "http://a", fetch }), { token: TOKEN, transactionHashes: [hash(1)] })).rejects.toMatchObject({
-      code: "E_MALFORMED_TX",
+
+  const read = (receipt: Receipt) =>
+    fetchTransfersByTransaction(createRpc({ urls: "http://a", fetch: fetchReceipt(receipt) }), {
+      token: TOKEN,
+      transactionHashes: [hash(0xabc)],
     });
+
+  it("is E_MALFORMED_TX, the receipt code, so a caller can switch endpoints on it", async () => {
+    const receipt = validReceipt();
+    receipt["blockNumber"] = null;
+    await expect(read(receipt)).rejects.toMatchObject({ code: "E_MALFORMED_TX" });
+  });
+
+  it("counts the payout of a well-formed receipt, whatever case the hashes use", async () => {
+    const receipt = validReceipt();
+    receipt["transactionHash"] = hash(0xabc).toUpperCase().replace("0X", "0x");
+    (receipt.logs[0] as Record<string, unknown>)["transactionHash"] = receipt["transactionHash"];
+    const result = await read(receipt);
+    expect(result.transactions).toEqual([{ hash: hash(0xabc), succeeded: true, blockNumber: 100 }]);
+    expect(result.transfers.map((t) => [t.to, t.amount])).toEqual([[address(1), 10n]]);
+  });
+
+  it.each([
+    ["a receipt for another transaction", (r: Receipt) => (r["transactionHash"] = hash(2))],
+    ["a receipt with no transaction hash", (r: Receipt) => delete r["transactionHash"]],
+    ["a garbage status", (r: Receipt) => (r["status"] = "garbage")],
+    ["no status", (r: Receipt) => delete r["status"]],
+    ["a status other than 0x0 or 0x1", (r: Receipt) => (r["status"] = "0x2")],
+    ["a log from another transaction", (r: Receipt) => ((r.logs[0] as Record<string, unknown>)["transactionHash"] = hash(2))],
+    ["a log from another block", (r: Receipt) => ((r.logs[0] as Record<string, unknown>)["blockNumber"] = "0x65")],
+    ["a log at another transaction index", (r: Receipt) => ((r.logs[0] as Record<string, unknown>)["transactionIndex"] = "0x1")],
+    ["a topic that is not 32 bytes", (r: Receipt) => ((r.logs[0] as Record<string, unknown>)["topics"] = [TRANSFER_TOPIC, "0x12", topicOf(address(1))])],
+    [
+      "two logs with the same logIndex",
+      (r: Receipt) => r.logs.push({ ...(r.logs[0] as Record<string, unknown>) }),
+    ],
+  ])("rejects %s instead of counting its logs as payouts", async (_name, mutate) => {
+    const receipt = validReceipt();
+    mutate(receipt);
+    await expect(read(receipt)).rejects.toMatchObject({ code: "E_MALFORMED_TX" });
+  });
+
+  it("reports a reverted transaction as moved nothing, even when the receipt still carries logs", async () => {
+    const receipt = validReceipt();
+    receipt["status"] = "0x00"; // padded spelling of 0x0
+    const result = await read(receipt);
+    expect(result.transactions).toEqual([{ hash: hash(0xabc), succeeded: false, blockNumber: 100 }]);
+    expect(result.transfers).toEqual([]);
   });
 });
 
