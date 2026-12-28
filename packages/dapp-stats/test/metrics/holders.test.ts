@@ -28,6 +28,22 @@ describe("computeHolderCounts", () => {
     expect(result.get("d4")).toBe(2); // W2, W3 (W1 fully burned out)
   });
 
+  it("does not count zero-value transfers as creating a holder", () => {
+    const byDay = new Map<string, Transfer[]>([
+      ["d1", [transfer(ZERO_ADDRESS, W1, 0n, 0)]], // zero mint: nobody holds anything
+      ["d2", [transfer(ZERO_ADDRESS, W1, 100n, 0), transfer(W1, W2, 0n, 1)]], // zero transfer to a new address
+      ["d3", [transfer(W3, W3, 0n, 0)]], // zero self-transfer by a non-holder
+      ["d4", [transfer(W3, W1, 0n, 0), transfer(W1, W1, 0n, 1)]], // zero in from a non-holder, zero self-transfer by a holder
+      ["d5", [transfer(W1, ZERO_ADDRESS, 100n, 0), transfer(ZERO_ADDRESS, W1, 0n, 1)]], // full exit, then zero re-entry
+    ]);
+    const result = computeHolderCounts(byDay, ["d1", "d2", "d3", "d4", "d5"]);
+    expect(result.get("d1")).toBe(0);
+    expect(result.get("d2")).toBe(1); // W1 only, W2 received nothing
+    expect(result.get("d3")).toBe(1); // W3 holds nothing
+    expect(result.get("d4")).toBe(1); // unchanged, and no null: a zero send needs no balance
+    expect(result.get("d5")).toBe(0); // W1 left and a zero mint does not bring it back
+  });
+
   it("reports null from the day a balance would go negative onward, instead of throwing or a wrong count", () => {
     // W1 sends 40 it was never recorded as receiving: the walk didn't start at creation.
     const byDay = new Map<string, Transfer[]>([
