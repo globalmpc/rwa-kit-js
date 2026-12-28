@@ -10,6 +10,10 @@ All notable changes to `@globalmpc/dapp-stats` are recorded here. The format fol
 
 - A walk starting partway through a UTC day could understate the first 7-day or 30-day wallet
   return rate. Reports now show `null` for a rate that needs the missing part of that day.
+- `computeHolderCounts` no longer counts zero-value transfers as creating a holder. A zero
+  transfer, zero mint or zero self-transfer to an address with no balance used to leave a
+  zero-balance entry in the replay, inflating the published holder count. This mirrors the
+  `transfer.value > 0n` guard `holder-snapshot` already applies.
 
 ## [0.2.0] - 2026-12-15
 
