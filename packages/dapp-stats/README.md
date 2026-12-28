@@ -168,6 +168,8 @@ Every `DayRecord` in a report carries one `source` (`{ rpc, methods }`) and one 
 
 Percentages (`return7d`, `return30d`, the page's rendered rates) are always floored, never rounded up, and `return7d`/`return30d` are `null` — not `0` — on a day the report does not yet have enough preceding history to answer for (typically the first week or month after a contract's creation, or after `--from` cuts the walk short of true genesis).
 
+If `--from` starts partway through a UTC day, a return rate that needs that day is `null`. For example, a walk starting at noon on 1 January can first report a 7-day rate on 9 January, using 2–8 January. When needed, the report checks the timestamp of the block before `--from`. If that header is unavailable, it withholds the affected rate. A walk from the contract's creation block already covers its entire history.
+
 ## Holders need the full history, not just the lookback window
 
 A holder count is a running balance, replayed from every `Transfer` since the contract's creation. `--days`/`options.days` only trims how many of the *most recent* UTC days are published — the walk itself always starts at `fromBlock`.
