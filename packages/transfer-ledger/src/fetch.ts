@@ -119,10 +119,14 @@ async function readReceipt(
   if (!isTransactionHash(receiptHash) || receiptHash.toLowerCase() !== hash) {
     throw new LedgerError(
       "E_MALFORMED_TX",
-      `eth_getTransactionReceipt returned a receipt for ${String(receiptHash)} when ${hash} was requested`,
+      `eth_getTransactionReceipt returned a missing, malformed or mismatched transaction hash for ${hash}`,
     );
   }
   const blockNumber = hexToInt(receipt["blockNumber"], `${hash} blockNumber`, "E_MALFORMED_TX");
+  const blockHash = receipt["blockHash"];
+  if (!isTransactionHash(blockHash)) {
+    throw new LedgerError("E_MALFORMED_TX", `the receipt for ${hash} has a missing or malformed block hash`);
+  }
   const transactionIndex = hexToInt(receipt["transactionIndex"], `${hash} transactionIndex`, "E_MALFORMED_TX");
   const status = hexToInt(receipt["status"], `${hash} status`, "E_MALFORMED_TX");
   if (status !== 0 && status !== 1) {
@@ -139,7 +143,7 @@ async function readReceipt(
   const transfers: Transfer[] = [];
   const seenLogIndexes = new Set<number>();
   for (const raw of rawLogs) {
-    const log = toLog(raw, hash, blockNumber, transactionIndex);
+    const log = toLog(raw, hash, blockNumber, blockHash.toLowerCase() as Hex, transactionIndex);
     if (seenLogIndexes.has(log.logIndex)) {
       throw new LedgerError("E_MALFORMED_TX", `the receipt for ${hash} holds two logs with logIndex ${log.logIndex}`);
     }
@@ -150,7 +154,7 @@ async function readReceipt(
   return { status: { hash, succeeded, blockNumber }, transfers };
 }
 
-function toLog(raw: unknown, hash: Hex, blockNumber: number, transactionIndex: number): Log {
+function toLog(raw: unknown, hash: Hex, blockNumber: number, blockHash: Hex, transactionIndex: number): Log {
   const record = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   const topics = record["topics"];
   if (
@@ -162,9 +166,17 @@ function toLog(raw: unknown, hash: Hex, blockNumber: number, transactionIndex: n
     throw new LedgerError("E_MALFORMED_TX", `the receipt for ${hash} holds a malformed log`);
   }
   const logHash = record["transactionHash"];
+  const logBlockHash = record["blockHash"];
   const logBlockNumber = hexToInt(record["blockNumber"], `${hash} log blockNumber`, "E_MALFORMED_TX");
   const logTransactionIndex = hexToInt(record["transactionIndex"], `${hash} log transactionIndex`, "E_MALFORMED_TX");
-  if (!isTransactionHash(logHash) || logHash.toLowerCase() !== hash || logBlockNumber !== blockNumber || logTransactionIndex !== transactionIndex) {
+  if (
+    !isTransactionHash(logHash) ||
+    logHash.toLowerCase() !== hash ||
+    !isTransactionHash(logBlockHash) ||
+    logBlockHash.toLowerCase() !== blockHash ||
+    logBlockNumber !== blockNumber ||
+    logTransactionIndex !== transactionIndex
+  ) {
     throw new LedgerError("E_MALFORMED_TX", `the receipt for ${hash} holds a log from a different transaction`);
   }
   return {
@@ -172,7 +184,7 @@ function toLog(raw: unknown, hash: Hex, blockNumber: number, transactionIndex: n
     topics: topics as Hex[],
     data: record["data"] as Hex,
     blockNumber: logBlockNumber,
-    blockHash: (record["blockHash"] ?? "0x") as Hex,
+    blockHash: logBlockHash.toLowerCase() as Hex,
     transactionHash: hash,
     transactionIndex: logTransactionIndex,
     logIndex: hexToInt(record["logIndex"], `${hash} logIndex`, "E_MALFORMED_TX"),

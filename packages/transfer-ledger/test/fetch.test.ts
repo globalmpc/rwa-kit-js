@@ -130,6 +130,7 @@ describe("a receipt with a malformed field", () => {
   const validReceipt = (): Receipt => ({
     transactionHash: hash(0xabc),
     blockNumber: "0x64",
+    blockHash: hash(999),
     transactionIndex: "0x0",
     status: "0x1",
     logs: [
@@ -182,6 +183,12 @@ describe("a receipt with a malformed field", () => {
     ["a status other than 0x0 or 0x1", (r: Receipt) => (r["status"] = "0x2")],
     ["a log from another transaction", (r: Receipt) => ((r.logs[0] as Record<string, unknown>)["transactionHash"] = hash(2))],
     ["a log from another block", (r: Receipt) => ((r.logs[0] as Record<string, unknown>)["blockNumber"] = "0x65")],
+    [
+      "a log from a competing block at the same height",
+      (r: Receipt) => ((r.logs[0] as Record<string, unknown>)["blockHash"] = hash(1000)),
+    ],
+    ["a receipt with no block hash", (r: Receipt) => delete r["blockHash"]],
+    ["a log with no block hash", (r: Receipt) => delete (r.logs[0] as Record<string, unknown>)["blockHash"]],
     ["a log at another transaction index", (r: Receipt) => ((r.logs[0] as Record<string, unknown>)["transactionIndex"] = "0x1")],
     ["a topic that is not 32 bytes", (r: Receipt) => ((r.logs[0] as Record<string, unknown>)["topics"] = [TRANSFER_TOPIC, "0x12", topicOf(address(1))])],
     [
