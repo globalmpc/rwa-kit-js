@@ -6,6 +6,13 @@ All notable changes to `@globalmpc/evm-log-walker` are recorded here. The format
 
 ## [Unreleased]
 
+### Fixed
+
+- `walkLogs` now checks every log an endpoint returns against the request: a log from an
+  address outside the filter, outside the chunk's block range, off the topic filter, or
+  repeating an earlier `(transactionHash, logIndex)` in the same walk fails with `E_RPC`
+  instead of being handed to the caller as if it matched.
+
 ## [0.1.3] - 2026-12-01
 
 ### Changed
