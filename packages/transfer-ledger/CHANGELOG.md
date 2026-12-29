@@ -6,6 +6,17 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
 
 ## [Unreleased]
 
+### Fixed
+
+- A receipt is now validated before its logs count as payouts. The receipt must belong to the
+  requested transaction, carry a `status` of `0x0` or `0x1`, and every log must match the
+  receipt's transaction hash, block number, block hash and transaction index, with 32-byte
+  topics and a unique log index. A reverted transaction contributes no transfers even when the
+  receipt still carries logs. Before, a receipt for another transaction, a garbage status or a
+  reverted receipt with logs could be counted as paid and the round reported clean. A receipt
+  without a `status` is now `E_MALFORMED_TX`, as is any other malformed receipt field, so a
+  caller can switch endpoints on it.
+
 ## [0.2.0] - 2026-12-15
 
 ### Fixed

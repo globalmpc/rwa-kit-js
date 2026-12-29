@@ -72,6 +72,7 @@ export function createFakeChain(transactions: readonly FakeTx[], options: { chai
         return {
           transactionHash: tx.hash,
           blockNumber: quantity(tx.blockNumber),
+          blockHash: hash(tx.blockNumber + 1_000_000),
           transactionIndex: quantity(tx.transactionIndex ?? 0),
           status: tx.succeeded === false ? "0x0" : "0x1",
           logs: tx.succeeded === false ? [] : rpcLogs(tx),
