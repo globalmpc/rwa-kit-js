@@ -178,6 +178,10 @@ describe("walkLogs", () => {
       // Off the topic filter, and missing the filtered topic entirely.
       { logs: [{ ...good, topics: [OTHER_TOPIC] }] },
       { logs: [{ ...good, topics: [] }] },
+      // A wildcard position still requires a topic to be present there.
+      { logs: [{ ...good, topics: [TRANSFER_TOPIC] }], options: { topics: [TRANSFER_TOPIC, null] } },
+      { logs: [{ ...good, topics: [] }], options: { topics: [null] } },
+      { logs: [{ ...good, topics: [TRANSFER_TOPIC] }], options: { topics: [TRANSFER_TOPIC, []] } },
       // The same log twice in one batch.
       { logs: [good, { ...good }] },
     ];
@@ -195,9 +199,14 @@ describe("walkLogs", () => {
     }
   });
 
-  it("rejects a log repeated across batches, and matches address and topics case-insensitively", async () => {
+  it("matches a checksummed address and topic against a lowercase filter", async () => {
+    // Hex letters, so uppercasing really changes the spelling (unlike DEFAULT_ADDRESS).
+    const requested = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd" as const;
+    const returned = "0xAbCdEfAbCdEfAbCdEfAbCdEfAbCdEfAbCdEfAbCd";
+    expect(returned.toLowerCase()).toBe(requested);
+    expect(returned).not.toBe(requested);
     const log = (blockNumber: string, logIndex: string) => ({
-      address: DEFAULT_ADDRESS.toUpperCase().replace("0X", "0x"),
+      address: returned,
       topics: [TRANSFER_TOPIC.toUpperCase().replace("0X", "0x")],
       data: "0x",
       blockNumber,
@@ -215,15 +224,90 @@ describe("walkLogs", () => {
       };
       return createRpc({ urls: "http://a", fetch: fetchImpl });
     };
-    const options = { address: DEFAULT_ADDRESS, topics: [TRANSFER_TOPIC], fromBlock: 0, toBlock: 1, chunkSize: 1 };
+    const options = { address: requested, topics: [TRANSFER_TOPIC], fromBlock: 0, toBlock: 1, chunkSize: 1 };
 
-    // Same (transactionHash, logIndex) in the second chunk, at a different block.
-    await expect(collectLogs({ rpc: serving([[log("0x0", "0x0")], [log("0x1", "0x0")]]), ...options })).rejects.toMatchObject({
-      code: "E_RPC",
-    });
-    // Distinct log indexes pass, with checksummed-case address and topic.
     const { logs } = await collectLogs({ rpc: serving([[log("0x0", "0x0")], [log("0x1", "0x1")]]), ...options });
+    expect(logs.map((entry) => entry.address)).toEqual([returned, returned]);
+  });
+
+  it("tracks duplicate identities per batch only, so streaming stays memory-bounded", async () => {
+    const log = (blockNumber: string) => ({
+      address: DEFAULT_ADDRESS,
+      topics: [TRANSFER_TOPIC],
+      data: "0x",
+      blockNumber,
+      blockHash: `0x${"1".repeat(64)}`,
+      transactionHash: `0x${"2".repeat(64)}`,
+      transactionIndex: "0x0",
+      logIndex: "0x0",
+    });
+    let call = 0;
+    const batches = [[log("0x0")], [log("0x1")]];
+    const fetchImpl: typeof globalThis.fetch = async (_input, init) => {
+      const { id, method } = JSON.parse(String(init?.body)) as { id: number; method: string };
+      const result = method === "eth_getLogs" ? batches[call++] : { number: "0x64" };
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), { status: 200 });
+    };
+    const rpc = createRpc({ urls: "http://a", fetch: fetchImpl });
+
+    // The same identity in a later batch is not retained from the earlier one; a repeat
+    // inside one batch is still rejected (covered above).
+    const { logs } = await collectLogs({
+      rpc,
+      address: DEFAULT_ADDRESS,
+      topics: [TRANSFER_TOPIC],
+      fromBlock: 0,
+      toBlock: 1,
+      chunkSize: 1,
+    });
     expect(logs).toHaveLength(2);
+  });
+
+  it("snapshots the caller's address and topic arrays for the whole walk", async () => {
+    const log = (blockNumber: string, logIndex: string) => ({
+      address: DEFAULT_ADDRESS,
+      topics: [TRANSFER_TOPIC, OTHER_TOPIC],
+      data: "0x",
+      blockNumber,
+      blockHash: `0x${"1".repeat(64)}`,
+      transactionHash: `0x${"2".repeat(64)}`,
+      transactionIndex: "0x0",
+      logIndex,
+    });
+    const batches = [[log("0x0", "0x0")], [log("0x1", "0x1")]];
+    const filters: Record<string, unknown>[] = [];
+    let call = 0;
+    const fetchImpl: typeof globalThis.fetch = async (_input, init) => {
+      const { id, method, params } = JSON.parse(String(init?.body)) as {
+        id: number;
+        method: string;
+        params: Record<string, unknown>[];
+      };
+      if (method === "eth_getLogs") filters.push(params[0]!);
+      const result = method === "eth_getLogs" ? batches[call++] : { number: "0x64" };
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), { status: 200 });
+    };
+    const rpc = createRpc({ urls: "http://a", fetch: fetchImpl });
+    const address = [DEFAULT_ADDRESS];
+    const alternatives = [TRANSFER_TOPIC];
+    const topics: (typeof TRANSFER_TOPIC | typeof OTHER_TOPIC | (typeof TRANSFER_TOPIC)[] | null)[] = [alternatives, null];
+    const walk = walkLogs({ rpc, address, topics, fromBlock: 0, toBlock: 1, chunkSize: 1 });
+
+    const first = await walk.next();
+    expect(first.done).toBe(false);
+    // Mutating every caller-owned array mid-walk must change neither the next request
+    // nor what validation accepts.
+    address[0] = OTHER_ADDRESS;
+    alternatives[0] = OTHER_TOPIC;
+    topics[1] = TRANSFER_TOPIC;
+    topics.push(TRANSFER_TOPIC);
+
+    const second = await walk.next();
+    expect(second.done).toBe(false);
+    if (!second.done) expect(second.value.logs).toHaveLength(1);
+    expect(filters).toHaveLength(2);
+    expect(filters[1]).toMatchObject({ address: [DEFAULT_ADDRESS], topics: [[TRANSFER_TOPIC], null] });
+    expect((await walk.next()).done).toBe(true);
   });
 
   it("matches multi-address filters, topic alternatives, and later topic positions", async () => {

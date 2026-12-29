@@ -9,9 +9,12 @@ All notable changes to `@globalmpc/evm-log-walker` are recorded here. The format
 ### Fixed
 
 - `walkLogs` now checks every log an endpoint returns against the request: a log from an
-  address outside the filter, outside the chunk's block range, off the topic filter, or
-  repeating an earlier `(transactionHash, logIndex)` in the same walk fails with `E_RPC`
-  instead of being handed to the caller as if it matched.
+  address outside the filter, outside the chunk's block range, off the topic filter
+  (including a missing topic at a wildcard position), or repeating an earlier
+  `(transactionHash, logIndex)` in the same batch fails with `E_RPC` instead of being
+  handed to the caller as if it matched. Duplicate tracking is per batch, so streaming
+  callers keep their memory bound, and the address/topic arrays are snapshotted at the
+  start so later caller mutation cannot change the filter mid-walk.
 
 ## [0.1.3] - 2026-12-01
 

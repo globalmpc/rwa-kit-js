@@ -114,9 +114,12 @@ export async function* walkLogs(options: WalkOptions): AsyncGenerator<LogBatch, 
   if (!Number.isInteger(minChunk) || minChunk < 1 || minChunk > maxChunk) {
     throw new WalkerError("E_INVALID_ARGUMENT", `minChunkSize must be between 1 and chunkSize, got ${String(minChunk)}`);
   }
-  const filter = buildFilter(options.address, options.topics);
-  const matcher = buildMatcher(options.address, options.topics);
-  const seen = new Set<string>();
+  // Snapshot the caller's arrays once, so the outgoing filter and the matcher cannot
+  // diverge if the caller mutates them while the walk is running.
+  const address = Array.isArray(options.address) ? [...options.address] : options.address;
+  const topics = options.topics?.map((position) => (Array.isArray(position) ? [...position] : position));
+  const filter = buildFilter(address, topics);
+  const matcher = buildMatcher(address, topics);
   const toBlock = await resolveBlock(rpc, options.toBlock ?? "finalized");
 
   const summary: WalkSummary = {
@@ -162,6 +165,9 @@ export async function* walkLogs(options: WalkOptions): AsyncGenerator<LogBatch, 
       throw new WalkerError("E_RPC", "eth_getLogs returned something other than an array");
     }
     const logs = raw.map(decodeLog);
+    // Duplicate identities are tracked per batch only: retaining them for the whole walk
+    // would break the streaming memory bound for callers replaying millions of logs.
+    const seen = new Set<string>();
     for (const log of logs) {
       validateLog(log, from, to, matcher, seen);
     }
@@ -243,7 +249,7 @@ export function buildFilter(address: Hex | Hex[] | undefined, topics: TopicFilte
         throw new WalkerError("E_INVALID_ARGUMENT", `address ${String(item)} is not a 20-byte hex address`);
       }
     }
-    filter["address"] = address;
+    filter["address"] = Array.isArray(address) ? [...address] : address;
   }
   if (topics !== undefined) {
     for (const position of topics) {
@@ -254,7 +260,7 @@ export function buildFilter(address: Hex | Hex[] | undefined, topics: TopicFilte
         }
       }
     }
-    filter["topics"] = topics;
+    filter["topics"] = topics.map((position) => (Array.isArray(position) ? [...position] : position));
   }
   return filter;
 }
@@ -262,7 +268,7 @@ export function buildFilter(address: Hex | Hex[] | undefined, topics: TopicFilte
 /**
  * What a returned log must match, normalised for case-insensitive comparison: the requested
  * addresses (absent means every address) and, per topic position, the accepted values
- * (`null` means any value, including no topic at that position).
+ * (`null` means any value, but the log must still carry a topic at that position).
  */
 interface LogMatcher {
   addresses: Set<string> | undefined;
@@ -285,9 +291,9 @@ function buildMatcher(address: Hex | Hex[] | undefined, topics: TopicFilter | un
 /**
  * Checks one decoded log against the request that produced it. The endpoint is not trusted to
  * have applied the filter: a log from another contract, outside the chunk's range, off the
- * topic filter, or repeating an earlier `(transactionHash, logIndex)` would silently corrupt
- * whatever the caller counts from the walk, so each is `E_RPC`. Messages name only the
- * request, never values the endpoint sent.
+ * topic filter, or repeating an earlier `(transactionHash, logIndex)` in the same batch would
+ * silently corrupt whatever the caller counts from the walk, so each is `E_RPC`. Messages name
+ * only the request, never values the endpoint sent.
  */
 function validateLog(log: Log, fromBlock: number, toBlock: number, matcher: LogMatcher, seen: Set<string>): void {
   if (log.blockNumber < fromBlock || log.blockNumber > toBlock) {
@@ -295,6 +301,12 @@ function validateLog(log: Log, fromBlock: number, toBlock: number, matcher: LogM
   }
   if (matcher.addresses !== undefined && !matcher.addresses.has(log.address.toLowerCase())) {
     throw new WalkerError("E_RPC", "eth_getLogs returned a log from an address outside the requested filter");
+  }
+  if (log.topics.length < matcher.topics.length) {
+    throw new WalkerError(
+      "E_RPC",
+      `eth_getLogs returned a log that does not match the requested topic filter at position ${log.topics.length}`,
+    );
   }
   for (let position = 0; position < matcher.topics.length; position++) {
     const accepted = matcher.topics[position];
@@ -306,7 +318,7 @@ function validateLog(log: Log, fromBlock: number, toBlock: number, matcher: LogM
   }
   const identity = `${log.transactionHash.toLowerCase()}:${log.logIndex}`;
   if (seen.has(identity)) {
-    throw new WalkerError("E_RPC", "eth_getLogs returned the same log twice in one walk");
+    throw new WalkerError("E_RPC", "eth_getLogs returned the same log twice in one batch");
   }
   seen.add(identity);
 }
