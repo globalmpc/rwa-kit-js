@@ -344,12 +344,38 @@ describe("walkLogs", () => {
     ).rejects.toMatchObject({ code: "E_RPC" });
   });
 
-  it("accepts any address and topic when the filter leaves them open", async () => {    const chain = chainWithLogs();
+  it("accepts any address and topic when the filter leaves them open", async () => {
+    const chain = chainWithLogs();
     const rpc = createRpc({ urls: "http://a", fetch: chain.fetch });
 
     const { logs } = await collectLogs({ rpc, topics: [null], fromBlock: 0, toBlock: 300 });
 
     expect(logs.map((log) => log.blockNumber)).toEqual([10, 100, 200]);
+  });
+
+  it("treats an empty address list as no restriction, as the wire filter does", async () => {
+    // `address: []` is sent as-is and endpoints read it as every address, so validation must
+    // not reject the logs that come back for it.
+    const log = {
+      address: OTHER_ADDRESS,
+      topics: [TRANSFER_TOPIC],
+      data: "0x",
+      blockNumber: "0xa",
+      blockHash: `0x${"1".repeat(64)}`,
+      transactionHash: `0x${"2".repeat(64)}`,
+      transactionIndex: "0x0",
+      logIndex: "0x0",
+    };
+    const fetchImpl: typeof globalThis.fetch = async (_input, init) => {
+      const { id, method } = JSON.parse(String(init?.body)) as { id: number; method: string };
+      const result = method === "eth_getLogs" ? [log] : { number: "0x64" };
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), { status: 200 });
+    };
+    const rpc = createRpc({ urls: "http://a", fetch: fetchImpl });
+
+    const { logs } = await collectLogs({ rpc, address: [], topics: [TRANSFER_TOPIC], fromBlock: 0, toBlock: 100 });
+
+    expect(logs.map((entry) => entry.address)).toEqual([OTHER_ADDRESS]);
   });
 
   it("gives up with E_LOGS_UNAVAILABLE when even the smallest chunk is refused", async () => {

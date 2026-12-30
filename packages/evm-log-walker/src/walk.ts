@@ -267,8 +267,9 @@ export function buildFilter(address: Hex | Hex[] | undefined, topics: TopicFilte
 
 /**
  * What a returned log must match, normalised for case-insensitive comparison: the requested
- * addresses (absent means every address) and, per topic position, the accepted values
- * (`null` means any value, but the log must still carry a topic at that position).
+ * addresses (absent or empty means every address, as an empty `address` list does on the
+ * `eth_getLogs` wire) and, per topic position, the accepted values (`null` means any value,
+ * but the log must still carry a topic at that position).
  */
 interface LogMatcher {
   addresses: Set<string> | undefined;
@@ -276,9 +277,9 @@ interface LogMatcher {
 }
 
 function buildMatcher(address: Hex | Hex[] | undefined, topics: TopicFilter | undefined): LogMatcher {
+  const addresses = address === undefined ? [] : Array.isArray(address) ? address : [address];
   return {
-    addresses:
-      address === undefined ? undefined : new Set((Array.isArray(address) ? address : [address]).map((item) => item.toLowerCase())),
+    addresses: addresses.length === 0 ? undefined : new Set(addresses.map((item) => item.toLowerCase())),
     topics: (topics ?? []).map((position) => {
       if (position === null) return null;
       const values = Array.isArray(position) ? position : [position];
