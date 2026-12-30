@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Hex } from "@globalmpc/evm-log-walker";
+import { parseSavedTransfers, reconcile, selectPayouts, serializeTransfers } from "../src/index.js";
 import { decodeTransfer, TRANSFER_TOPIC, uniqueTransfers, type Transfer } from "../src/transfers.js";
-import { hash, TOKEN } from "./fake-chain.js";
+import { address, hash, OTHER_TOKEN, PAYER, TOKEN } from "./fake-chain.js";
 
 const topic = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 
@@ -36,7 +37,7 @@ describe("decodeTransfer", () => {
 });
 
 describe("uniqueTransfers", () => {
-  const base: Transfer = { token: TOKEN, from: TOKEN, to: TOKEN, amount: 5n, blockNumber: 1, transactionHash: hash(1), transactionIndex: 0, logIndex: 0 };
+  const base: Transfer = { token: TOKEN, from: PAYER, to: address(0xa1), amount: 5n, blockNumber: 1, transactionHash: hash(1), transactionIndex: 0, logIndex: 0 };
 
   it("keeps two transfers of the same amount in one transaction: two log indexes are two payments", () => {
     expect(uniqueTransfers([base, { ...base, logIndex: 1 }])).toEqual({ transfers: [base, { ...base, logIndex: 1 }], dropped: 0 });
@@ -51,5 +52,92 @@ describe("uniqueTransfers", () => {
   it("collapses the same log read twice, whatever the hash's letter case", () => {
     const again = { ...base, transactionHash: hash(1).toUpperCase().replace("0X", "0x") as Hex };
     expect(uniqueTransfers([base, again]).dropped).toBe(1);
+  });
+
+  it("collapses copies that differ only in the letter case of their addresses", () => {
+    const upper = (value: Hex) => `0x${value.slice(2).toUpperCase()}` as Hex;
+    const again = { ...base, token: upper(base.token), from: upper(base.from), to: upper(base.to) };
+    expect(uniqueTransfers([base, again])).toEqual({ transfers: [base], dropped: 1 });
+  });
+
+  it("keeps the same log index in two transactions: the hash is part of the identity", () => {
+    const other = { ...base, transactionHash: hash(2), to: address(9), amount: 999n };
+    expect(uniqueTransfers([base, other]).dropped).toBe(0);
+  });
+
+  // One log cannot have paid two ways. Keeping the first copy made the answer depend on which
+  // read happened to come first, so every field a copy could disagree on is refused, by name.
+  const conflicts: [string, Partial<Transfer>][] = [
+    ["token", { token: OTHER_TOKEN }],
+    ["from", { from: address(0xdead) }],
+    ["to", { to: address(9) }],
+    ["amount", { amount: 999n }],
+    ["blockNumber", { blockNumber: 2 }],
+    ["transactionIndex", { transactionIndex: 1 }],
+  ];
+  it.each(conflicts)("refuses two copies of one log that disagree on %s", (field, change) => {
+    const copy = { ...base, ...change };
+    for (const transfers of [[base, copy], [copy, base]]) {
+      expect(() => uniqueTransfers(transfers)).toThrow(expect.objectContaining({ code: "E_MALFORMED_TRANSFER" }));
+      expect(() => uniqueTransfers(transfers)).toThrow(new RegExp(`different ${field}\\b`));
+    }
+  });
+
+  it("names every field the copies disagree on", () => {
+    const copy = { ...base, to: address(9), amount: 999n };
+    expect(() => uniqueTransfers([base, copy])).toThrow(/different to, amount;/);
+  });
+
+  it("refuses a disagreeing copy even after exact copies have collapsed", () => {
+    expect(() => uniqueTransfers([base, { ...base }, { ...base, amount: 6n }])).toThrow(
+      expect.objectContaining({ code: "E_MALFORMED_TRANSFER" }),
+    );
+    expect(() => uniqueTransfers([{ ...base, amount: 6n }, { ...base, amount: 6n }, base])).toThrow(
+      expect.objectContaining({ code: "E_MALFORMED_TRANSFER" }),
+    );
+  });
+
+  it("accepts no transfers and one transfer", () => {
+    expect(uniqueTransfers([])).toEqual({ transfers: [], dropped: 0 });
+    expect(uniqueTransfers([base])).toEqual({ transfers: [base], dropped: 0 });
+  });
+});
+
+describe("selectPayouts", () => {
+  const base: Transfer = { token: TOKEN, from: PAYER, to: address(0xa1), amount: 5n, blockNumber: 1, transactionHash: hash(1), transactionIndex: 0, logIndex: 0 };
+
+  // The offline library workflow `examples/check.mjs` ships: parse a saved file, select payouts,
+  // reconcile. A second copy of the log naming a different sender would be filtered out by the
+  // payer rule, so the disagreement has to be refused before filtering — otherwise this workflow
+  // reports clean on a file the CLI rejects.
+  it("refuses a disagreeing copy the payer rule would filter out, through the public saved-file workflow", () => {
+    const strangerCopy = { ...base, from: address(0xdead) };
+    for (const transfers of [[base, strangerCopy], [strangerCopy, base]]) {
+      const saved = parseSavedTransfers(serializeTransfers(TOKEN, transfers, "saved", 56, [PAYER]));
+      expect(() => selectPayouts(saved.transfers, saved.payers as Hex[])).toThrow(
+        expect.objectContaining({ code: "E_MALFORMED_TRANSFER" }),
+      );
+      expect(() => selectPayouts(saved.transfers, saved.payers as Hex[])).toThrow(/different from;/);
+    }
+  });
+
+  it("refuses disagreeing copies even when neither copy is a payout", () => {
+    const one = { ...base, from: address(0xdead) };
+    const two = { ...base, from: address(0xbeef) };
+    expect(() => selectPayouts([one, two], [PAYER])).toThrow(expect.objectContaining({ code: "E_MALFORMED_TRANSFER" }));
+  });
+
+  it("keeps exact copies, so repeated inputs are still counted downstream", () => {
+    const selected = selectPayouts([base, { ...base }], [PAYER]);
+    expect(selected).toEqual([base, base]);
+    const result = reconcile([{ recipient: base.to, amount: base.amount, line: 2 }], selected);
+    expect(result.clean).toBe(true);
+    expect(result.repeatedInputs).toBe(1);
+  });
+
+  it("still applies the payer rule to agreeing transfers", () => {
+    const other = { ...base, from: address(0xdead), logIndex: 1 };
+    expect(selectPayouts([base, other], [PAYER])).toEqual([base]);
+    expect(selectPayouts([], [PAYER])).toEqual([]);
   });
 });

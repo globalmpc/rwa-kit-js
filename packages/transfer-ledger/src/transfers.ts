@@ -64,17 +64,57 @@ export function isErc20Transfer(log: Pick<Log, "topics">): boolean {
  * indexes are two payments, even with the same amount in the same transaction; only the same log
  * read twice is collapsed. Returns the unique transfers in chain order and how many copies were
  * dropped.
+ *
+ * Copies of one log must agree on every other field (addresses compared without regard to letter
+ * case). Two records with the same identity but a different token, sender, recipient, amount or
+ * position cannot both be that log: one read is wrong, and keeping whichever came first would
+ * make the verdict depend on input order — clean one way round, missing and unexpected the
+ * other. That throws `E_MALFORMED_TRANSFER` instead, so no round is judged on a read that
+ * contradicts itself.
  */
 export function uniqueTransfers(transfers: readonly Transfer[]): { transfers: Transfer[]; dropped: number } {
-  const byKey = new Map<string, Transfer>();
-  for (const transfer of transfers) {
-    const key = transferKey(transfer);
-    if (!byKey.has(key)) byKey.set(key, transfer);
-  }
-  const unique = [...byKey.values()].sort(
+  const unique = [...copiesByKey(transfers).values()].sort(
     (a, b) => a.blockNumber - b.blockNumber || a.transactionIndex - b.transactionIndex || a.logIndex - b.logIndex,
   );
   return { transfers: unique, dropped: transfers.length - unique.length };
+}
+
+/**
+ * The first copy of each transfer by identity, refusing copies that disagree (see
+ * `uniqueTransfers`). No sorting: callers that only need the agreement check, such as
+ * `selectPayouts`, do not pay for chain order they would throw away.
+ */
+function copiesByKey(transfers: readonly Transfer[]): Map<string, Transfer> {
+  const byKey = new Map<string, Transfer>();
+  for (const transfer of transfers) {
+    const key = transferKey(transfer);
+    const kept = byKey.get(key);
+    if (kept === undefined) {
+      byKey.set(key, transfer);
+      continue;
+    }
+    const differing = differingFields(kept, transfer);
+    if (differing.length > 0) {
+      throw new LedgerError(
+        "E_MALFORMED_TRANSFER",
+        `transfer ${kept.transactionHash.toLowerCase()}#${kept.logIndex} was read twice with a different ${differing.join(", ")}; ` +
+          "the copies disagree, so neither can be counted",
+      );
+    }
+  }
+  return byKey;
+}
+
+/** The fields on which two copies of one transfer disagree, in the order `Transfer` declares them. */
+function differingFields(kept: Transfer, copy: Transfer): string[] {
+  const differing: string[] = [];
+  if (normalizeAddress(kept.token) !== normalizeAddress(copy.token)) differing.push("token");
+  if (normalizeAddress(kept.from) !== normalizeAddress(copy.from)) differing.push("from");
+  if (normalizeAddress(kept.to) !== normalizeAddress(copy.to)) differing.push("to");
+  if (kept.amount !== copy.amount) differing.push("amount");
+  if (kept.blockNumber !== copy.blockNumber) differing.push("blockNumber");
+  if (kept.transactionIndex !== copy.transactionIndex) differing.push("transactionIndex");
+  return differing;
 }
 
 /**
@@ -83,8 +123,15 @@ export function uniqueTransfers(transfers: readonly Transfer[]): { transfers: Tr
  * first and pays recipients from itself. Such a contract is often shared by many senders, so a
  * transfer from it counts only inside a transaction in which the payout wallet itself moved the
  * token. Transfers between payers are steps of the payout, not payments, and are left out.
+ *
+ * Copies of one log are checked for agreement first, before any filtering:
+ * a disagreeing copy the payer rule would have dropped — say, the same log read once from the
+ * payout wallet and once from a stranger — must fail the read, not vanish and leave a clean round
+ * behind. The check's result is thrown away and the original transfers are filtered, so exact
+ * copies stay in the result and still count as repeated inputs downstream.
  */
 export function selectPayouts(transfers: readonly Transfer[], payers: readonly Hex[]): Transfer[] {
+  copiesByKey(transfers);
   const listed = new Set(payers.map(normalizeAddress));
   const wallet = normalizeAddress(payers[0] as Hex);
   const walletTransactions = new Set(transfers.filter((transfer) => transfer.from === wallet).map((transfer) => transfer.transactionHash));

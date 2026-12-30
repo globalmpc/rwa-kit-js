@@ -61,6 +61,9 @@ export async function fetchTransfersByTransaction(rpc: Rpc, source: TransactionS
   });
   const ordered = unique.map((hash) => byHash.get(hash) as { status: TransactionStatus; transfers: Transfer[] });
   const all = ordered.flatMap((entry) => entry.transfers);
+  // No copy check here: hashes are deduplicated above and `readReceipt` rejects a repeated log
+  // index, so one log cannot arrive twice on this path. `selectPayouts` checks copies before the
+  // payer rule wherever a caller hands transfers in.
   return {
     transfers: payers === undefined ? all : selectPayouts(all, payers),
     read: all,
@@ -100,6 +103,8 @@ export async function fetchTransfersByRange(rpc: Rpc, source: RangeSource): Prom
     ...(source.chunkSize !== undefined ? { chunkSize: source.chunkSize } : {}),
   });
   const decoded = logs.filter((log) => !log.removed && isErc20Transfer(log)).map(decodeTransfer);
+  // `selectPayouts` checks copies for agreement before filtering, so a walk whose chunks overlap,
+  // or an endpoint that answers twice about one log, cannot hide a disagreement behind the rule.
   return { transfers: selectPayouts(decoded, payers), read: decoded, transactions: [] };
 }
 
