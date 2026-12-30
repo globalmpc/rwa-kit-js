@@ -16,6 +16,13 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
   reverted receipt with logs could be counted as paid and the round reported clean. A receipt
   without a `status` is now `E_MALFORMED_TX`, as is any other malformed receipt field, so a
   caller can switch endpoints on it.
+- Two copies of one transfer that disagree are now refused with `E_MALFORMED_TRANSFER`, naming
+  the fields they differ on. Copies are identified by transaction hash plus log index, and
+  before, the first copy was kept and the rest silently dropped: the same log read as paying the
+  intended recipient and as paying a stranger reported the round clean or not depending only on
+  which copy came first. The check runs before the payer rule on every path that reads transfers
+  (receipts, block range, saved file), so a disagreeing copy cannot be filtered out of sight.
+  Exact copies, letter case aside, still collapse and count as repeated inputs.
 
 ## [0.2.0] - 2026-12-15
 

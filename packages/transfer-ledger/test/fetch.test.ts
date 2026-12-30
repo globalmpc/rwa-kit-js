@@ -218,4 +218,34 @@ describe("fetchTransfersByRange", () => {
     const filter = calls.find((c) => c.method === "eth_getLogs")?.params[0] as { topics: string[][] };
     expect(filter.topics[1]).toEqual([`0x${PAYER.slice(2).padStart(64, "0")}`]);
   });
+
+  it("refuses two disagreeing copies of one log answered in different chunks", async () => {
+    // One log identity, answered about twice across a chunk boundary: in the first chunk as the
+    // payer paying address(1) 10 at block 50, in the second as paying address(9) 999 at block
+    // 150. Neither copy can be preferred, so the read fails instead of returning whichever the
+    // walk happened to meet first.
+    const topicOf = (a: string) => `0x${a.slice(2).padStart(64, "0")}`;
+    const log = (to: string, amount: bigint, blockNumber: number) => ({
+      address: TOKEN,
+      topics: [TRANSFER_TOPIC, topicOf(PAYER), topicOf(to)],
+      data: `0x${amount.toString(16).padStart(64, "0")}`,
+      blockNumber: `0x${blockNumber.toString(16)}`,
+      blockHash: hash(999),
+      transactionHash: hash(1),
+      transactionIndex: "0x0",
+      logIndex: "0x0",
+      removed: false,
+    });
+    const fetch: typeof globalThis.fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { id: number; method: string; params: [{ fromBlock: string }] };
+      const from = Number.parseInt(body.params[0].fromBlock, 16);
+      const result = body.method === "eth_getLogs" ? [from < 100 ? log(address(1), 10n, 50) : log(address(9), 999n, 150)] : null;
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), {
+        headers: { "content-type": "application/json" },
+      });
+    };
+    await expect(
+      fetchTransfersByRange(createRpc({ urls: "http://a", fetch }), { token: TOKEN, payers: [PAYER], fromBlock: 0, toBlock: 199, chunkSize: 100 }),
+    ).rejects.toMatchObject({ code: "E_MALFORMED_TRANSFER" });
+  });
 });

@@ -54,6 +54,19 @@ describe("reconcile", () => {
     expect(result.repeatedInputs).toBe(1);
   });
 
+  it("refuses two disagreeing copies of one log, in either order, instead of judging by the first", () => {
+    // The same log read as paying the intended recipient, and as paying a stranger 999. Keeping
+    // the first copy reported this round clean one way round and missing-plus-unexpected the
+    // other; neither read can be trusted, so both orders fail the same way.
+    const asIntended = paid(address(1), 10n, hash(9), 0);
+    const asStranger = { ...asIntended, to: address(9), amount: 999n };
+    for (const transfers of [[asIntended, asStranger], [asStranger, asIntended]]) {
+      expect(() => reconcile([intent(address(1), 10n, 2)], transfers)).toThrow(
+        expect.objectContaining({ code: "E_MALFORMED_TRANSFER" }),
+      );
+    }
+  });
+
   it("reports an overpayment and an underpayment against the line they paid", () => {
     const result = reconcile([intent(address(1), 10n, 2), intent(address(2), 20n, 3)], [paid(address(1), 15n), paid(address(2), 5n)]);
     expect(result.findings.map((f) => [f.kind, f.recipient, f.intended, f.transfer?.amount, f.line])).toEqual([

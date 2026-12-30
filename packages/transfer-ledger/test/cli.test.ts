@@ -128,6 +128,33 @@ describe("transfer-ledger CLI", () => {
     }
   });
 
+  it("fails, with no report, on a transfers file holding two disagreeing copies of one log", async () => {
+    // The second copy names a different sender, so the saved payer rule would filter it out and
+    // the round would read clean. The file contradicts itself, so it is refused before that.
+    const paid = (to: `0x${string}`, amount: bigint, logIndex: number) => ({
+      token: TOKEN,
+      from: PAYER,
+      to,
+      amount,
+      blockNumber: 100,
+      transactionHash: hash(1),
+      transactionIndex: 0,
+      logIndex,
+    });
+    const saved = serializeTransfers(
+      TOKEN,
+      [paid(address(1), 1_500_000n, 0), { ...paid(address(1), 1_500_000n, 0), from: address(0xdead) }, paid(address(2), 2_000_000n, 1)],
+      "endpoint-1",
+      56,
+      [PAYER],
+    );
+    const { out, err, io: streams } = io(scenario().fetch, { "payouts.csv": INTENT, "round.json": saved });
+    const code = await runTransferLedger(["--intent", "payouts.csv", "--decimals", "6", "--transfers", "round.json"], streams);
+    expect(code).toBe(EXIT.FAILED);
+    expect(out).toEqual([]);
+    expect(err[0]).toMatch(/^E_MALFORMED_TRANSFER: .*different from/);
+  });
+
   it("refuses a --token that differs from the transfers file's token", async () => {
     const files = { "payouts.csv": INTENT, "round.json": serializeTransfers(TOKEN, [], "x") };
     const { err, io: streams } = io(scenario().fetch, files);

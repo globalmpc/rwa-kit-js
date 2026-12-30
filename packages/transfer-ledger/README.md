@@ -86,7 +86,7 @@ Each finding names the list line and the exact transfer (`hash#logIndex`), so it
 
 ## What counts as what
 
-Transfers are first made unique by transaction hash plus log index, so reading the same transaction twice never creates a duplicate, while two transfers in one transaction stay two payments. Then, for each recipient:
+Transfers are first made unique by transaction hash plus log index, so reading the same transaction twice never creates a duplicate, while two transfers in one transaction stay two payments. Copies of one log that disagree on what it paid are refused outright (`E_MALFORMED_TRANSFER`, exit 2, no report): one of the reads is wrong, and judging by whichever came first could call the round clean. Then, for each recipient:
 
 | Finding | Meaning |
 |---|---|

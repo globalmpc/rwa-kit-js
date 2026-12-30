@@ -10,7 +10,11 @@ export type LedgerErrorCode =
   | "E_INVALID_ARGUMENT"
   /** The intent file (or a saved transfers file) does not follow the documented format. */
   | "E_INTENT_FORMAT"
-  /** A log shaped like a `Transfer` event did not decode: wrong topic count or a malformed field. */
+  /**
+   * A log shaped like a `Transfer` event did not decode (wrong topic count or a malformed
+   * field), or two copies of one transfer — same transaction hash and log index — disagree on
+   * what it paid.
+   */
   | "E_MALFORMED_TRANSFER"
   /** A receipt the endpoint returned is missing, or is missing a field this package needs. */
   | "E_MALFORMED_TX";
