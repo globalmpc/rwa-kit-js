@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Hex } from "@globalmpc/evm-log-walker";
+import { parseSavedTransfers, reconcile, selectPayouts, serializeTransfers } from "../src/index.js";
 import { decodeTransfer, TRANSFER_TOPIC, uniqueTransfers, type Transfer } from "../src/transfers.js";
 import { address, hash, OTHER_TOKEN, PAYER, TOKEN } from "./fake-chain.js";
 
@@ -99,5 +100,44 @@ describe("uniqueTransfers", () => {
   it("accepts no transfers and one transfer", () => {
     expect(uniqueTransfers([])).toEqual({ transfers: [], dropped: 0 });
     expect(uniqueTransfers([base])).toEqual({ transfers: [base], dropped: 0 });
+  });
+});
+
+describe("selectPayouts", () => {
+  const base: Transfer = { token: TOKEN, from: PAYER, to: address(0xa1), amount: 5n, blockNumber: 1, transactionHash: hash(1), transactionIndex: 0, logIndex: 0 };
+
+  // The offline library workflow `examples/check.mjs` ships: parse a saved file, select payouts,
+  // reconcile. A second copy of the log naming a different sender would be filtered out by the
+  // payer rule, so the disagreement has to be refused before filtering — otherwise this workflow
+  // reports clean on a file the CLI rejects.
+  it("refuses a disagreeing copy the payer rule would filter out, through the public saved-file workflow", () => {
+    const strangerCopy = { ...base, from: address(0xdead) };
+    for (const transfers of [[base, strangerCopy], [strangerCopy, base]]) {
+      const saved = parseSavedTransfers(serializeTransfers(TOKEN, transfers, "saved", 56, [PAYER]));
+      expect(() => selectPayouts(saved.transfers, saved.payers as Hex[])).toThrow(
+        expect.objectContaining({ code: "E_MALFORMED_TRANSFER" }),
+      );
+      expect(() => selectPayouts(saved.transfers, saved.payers as Hex[])).toThrow(/different from;/);
+    }
+  });
+
+  it("refuses disagreeing copies even when neither copy is a payout", () => {
+    const one = { ...base, from: address(0xdead) };
+    const two = { ...base, from: address(0xbeef) };
+    expect(() => selectPayouts([one, two], [PAYER])).toThrow(expect.objectContaining({ code: "E_MALFORMED_TRANSFER" }));
+  });
+
+  it("keeps exact copies, so repeated inputs are still counted downstream", () => {
+    const selected = selectPayouts([base, { ...base }], [PAYER]);
+    expect(selected).toEqual([base, base]);
+    const result = reconcile([{ recipient: base.to, amount: base.amount, line: 2 }], selected);
+    expect(result.clean).toBe(true);
+    expect(result.repeatedInputs).toBe(1);
+  });
+
+  it("still applies the payer rule to agreeing transfers", () => {
+    const other = { ...base, from: address(0xdead), logIndex: 1 };
+    expect(selectPayouts([base, other], [PAYER])).toEqual([base]);
+    expect(selectPayouts([], [PAYER])).toEqual([]);
   });
 });

@@ -73,6 +73,18 @@ export function isErc20Transfer(log: Pick<Log, "topics">): boolean {
  * contradicts itself.
  */
 export function uniqueTransfers(transfers: readonly Transfer[]): { transfers: Transfer[]; dropped: number } {
+  const unique = [...copiesByKey(transfers).values()].sort(
+    (a, b) => a.blockNumber - b.blockNumber || a.transactionIndex - b.transactionIndex || a.logIndex - b.logIndex,
+  );
+  return { transfers: unique, dropped: transfers.length - unique.length };
+}
+
+/**
+ * The first copy of each transfer by identity, refusing copies that disagree (see
+ * `uniqueTransfers`). No sorting: callers that only need the agreement check, such as
+ * `selectPayouts`, do not pay for chain order they would throw away.
+ */
+function copiesByKey(transfers: readonly Transfer[]): Map<string, Transfer> {
   const byKey = new Map<string, Transfer>();
   for (const transfer of transfers) {
     const key = transferKey(transfer);
@@ -90,10 +102,7 @@ export function uniqueTransfers(transfers: readonly Transfer[]): { transfers: Tr
       );
     }
   }
-  const unique = [...byKey.values()].sort(
-    (a, b) => a.blockNumber - b.blockNumber || a.transactionIndex - b.transactionIndex || a.logIndex - b.logIndex,
-  );
-  return { transfers: unique, dropped: transfers.length - unique.length };
+  return byKey;
 }
 
 /** The fields on which two copies of one transfer disagree, in the order `Transfer` declares them. */
@@ -114,8 +123,15 @@ function differingFields(kept: Transfer, copy: Transfer): string[] {
  * first and pays recipients from itself. Such a contract is often shared by many senders, so a
  * transfer from it counts only inside a transaction in which the payout wallet itself moved the
  * token. Transfers between payers are steps of the payout, not payments, and are left out.
+ *
+ * Copies of one log are checked for agreement first, before any filtering:
+ * a disagreeing copy the payer rule would have dropped — say, the same log read once from the
+ * payout wallet and once from a stranger — must fail the read, not vanish and leave a clean round
+ * behind. The check's result is thrown away and the original transfers are filtered, so exact
+ * copies stay in the result and still count as repeated inputs downstream.
  */
 export function selectPayouts(transfers: readonly Transfer[], payers: readonly Hex[]): Transfer[] {
+  copiesByKey(transfers);
   const listed = new Set(payers.map(normalizeAddress));
   const wallet = normalizeAddress(payers[0] as Hex);
   const walletTransactions = new Set(transfers.filter((transfer) => transfer.from === wallet).map((transfer) => transfer.transactionHash));

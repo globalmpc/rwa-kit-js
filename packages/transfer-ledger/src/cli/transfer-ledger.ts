@@ -11,7 +11,7 @@ import { parseIntentCsv, parseIntentJson, type Intent } from "../intent.js";
 import { redactEndpoints } from "../redact.js";
 import { reconcile } from "../reconcile.js";
 import { buildReport, parseSavedTransfers, serializeTransfers, type Report, type ReportFinding } from "../report.js";
-import { selectPayouts, uniqueTransfers, type Transfer } from "../transfers.js";
+import { selectPayouts, type Transfer } from "../transfers.js";
 
 export interface CliIo {
   stdout: (line: string) => void;
@@ -171,10 +171,8 @@ async function loadTransfers(parsed: ParsedCli, io: CliIo, read: (path: string) 
     }
     // --payer on the command line wins; otherwise the payers the round was read with apply again.
     const payers = parsed.payers ?? saved.payers;
-    // Before the payer rule, as on the live paths: a file holding two disagreeing copies of one
-    // log must fail even when the rule would filter one copy out. Result thrown away, so exact
-    // copies still count as repeated inputs in the report.
-    uniqueTransfers(saved.transfers);
+    // `selectPayouts` refuses disagreeing copies before filtering; without payers, `reconcile`
+    // refuses them. Either way a file that contradicts itself fails instead of reporting clean.
     const transfers = payers === undefined ? saved.transfers : selectPayouts(saved.transfers, payers);
     const loaded: Loaded = { token: saved.token, transfers, read: saved.transfers, source: saved.source };
     if (payers !== undefined) loaded.payers = payers;

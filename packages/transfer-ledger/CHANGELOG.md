@@ -20,8 +20,9 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
   the fields they differ on. Copies are identified by transaction hash plus log index, and
   before, the first copy was kept and the rest silently dropped: the same log read as paying the
   intended recipient and as paying a stranger reported the round clean or not depending only on
-  which copy came first. The check runs before the payer rule on every path that reads transfers
-  (receipts, block range, saved file), so a disagreeing copy cannot be filtered out of sight.
+  which copy came first. `selectPayouts` runs the check before the payer rule, so a disagreeing
+  copy cannot be filtered out of sight on any path — block range, saved file, or the offline
+  library workflow in `examples/check.mjs`.
   Exact copies, letter case aside, still collapse and count as repeated inputs.
 
 ## [0.2.0] - 2026-12-15

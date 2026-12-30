@@ -3,7 +3,7 @@ import { assertSingleChain } from "./chain.js";
 import { forEachConcurrently } from "./concurrency.js";
 import { LedgerError } from "./errors.js";
 import { addressToTopic, hexToInt, isAddress, isTransactionHash, normalizeAddress, type Hex } from "./hex.js";
-import { decodeTransfer, isErc20Transfer, selectPayouts, TRANSFER_TOPIC, uniqueTransfers, type Transfer } from "./transfers.js";
+import { decodeTransfer, isErc20Transfer, selectPayouts, TRANSFER_TOPIC, type Transfer } from "./transfers.js";
 
 /** Receipts fetched at once. `evm-log-walker`'s `Rpc` already retries and fails over per call. */
 const CONCURRENCY = 8;
@@ -61,11 +61,9 @@ export async function fetchTransfersByTransaction(rpc: Rpc, source: TransactionS
   });
   const ordered = unique.map((hash) => byHash.get(hash) as { status: TransactionStatus; transfers: Transfer[] });
   const all = ordered.flatMap((entry) => entry.transfers);
-  // Checked before the payer rule, and the result thrown away: copies of one log that disagree
-  // must fail the read even when the payer rule would have filtered one copy out and left a
-  // clean-looking round behind. Exact copies stay in `read`, so a saved round still shows how
-  // many repeats the inputs held.
-  uniqueTransfers(all);
+  // No copy check here: hashes are deduplicated above and `readReceipt` rejects a repeated log
+  // index, so one log cannot arrive twice on this path. `selectPayouts` checks copies before the
+  // payer rule wherever a caller hands transfers in.
   return {
     transfers: payers === undefined ? all : selectPayouts(all, payers),
     read: all,
@@ -105,9 +103,8 @@ export async function fetchTransfersByRange(rpc: Rpc, source: RangeSource): Prom
     ...(source.chunkSize !== undefined ? { chunkSize: source.chunkSize } : {}),
   });
   const decoded = logs.filter((log) => !log.removed && isErc20Transfer(log)).map(decodeTransfer);
-  // As in `fetchTransfersByTransaction`: a walk whose chunks overlap, or an endpoint that
-  // answers twice about one log, must not have a disagreement hidden by the payer rule.
-  uniqueTransfers(decoded);
+  // `selectPayouts` checks copies for agreement before filtering, so a walk whose chunks overlap,
+  // or an endpoint that answers twice about one log, cannot hide a disagreement behind the rule.
   return { transfers: selectPayouts(decoded, payers), read: decoded, transactions: [] };
 }
 
