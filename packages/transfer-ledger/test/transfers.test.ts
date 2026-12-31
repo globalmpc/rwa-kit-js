@@ -208,8 +208,8 @@ describe("selectPayouts", () => {
     it("matches the funding leg whatever the letter case of the addresses and the hash", () => {
       const upper = (value: Hex) => `0x${value.slice(2).toUpperCase()}` as Hex;
       const mixed = [
-        leg({ from: upper(PAYER), to: upper(CONTRACT), transactionHash: upper(hash(1)) }),
-        payout({ from: upper(CONTRACT) }),
+        leg({ token: upper(TOKEN), from: upper(PAYER), to: upper(CONTRACT), transactionHash: upper(hash(0xabc)) }),
+        payout({ from: upper(CONTRACT), transactionHash: hash(0xabc) }),
       ];
       expect(selectPayouts(mixed, [upper(PAYER), upper(CONTRACT)])).toEqual([mixed[1]]);
     });
@@ -217,6 +217,20 @@ describe("selectPayouts", () => {
     it("applies the same rule through the public saved-file workflow", () => {
       const saved = parseSavedTransfers(serializeTransfers(TOKEN, [leg({ amount: 0n }), ...payouts], "saved", 56, [PAYER, CONTRACT]));
       expect(selectPayouts(saved.transfers, saved.payers as Hex[])).toEqual([]);
+    });
+
+    it("refuses to save a funding leg of another token, which the file would relabel as its own", () => {
+      // In memory the leg funds the contract in OTHER_TOKEN, so the payouts do not count. The
+      // saved file names one token for every entry; writing this leg into a TOKEN file would
+      // bring it back as a TOKEN funding leg and the re-check would report the round clean.
+      expect(selectPayouts([leg({ token: OTHER_TOKEN }), ...payouts], [PAYER, CONTRACT])).toEqual([]);
+      expect(() => serializeTransfers(TOKEN, [leg({ token: OTHER_TOKEN }), ...payouts], "saved", 56, [PAYER, CONTRACT])).toThrow(
+        expect.objectContaining({ code: "E_INVALID_ARGUMENT" }),
+      );
+      // The same token in another letter case is still the file's token, and saves fine.
+      const upper = (value: Hex) => `0x${value.slice(2).toUpperCase()}` as Hex;
+      const saved = parseSavedTransfers(serializeTransfers(TOKEN, [leg({ token: upper(TOKEN) }), ...payouts], "saved", 56, [PAYER, CONTRACT]));
+      expect(selectPayouts(saved.transfers, saved.payers as Hex[])).toHaveLength(payouts.length);
     });
   });
 });

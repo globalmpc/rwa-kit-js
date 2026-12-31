@@ -128,8 +128,10 @@ function differingFields(kept: Transfer, copy: Transfer): string[] {
  * `Transfer(wallet -> contract, 0)` into a transaction where the shared contract pays a round
  * matching the intent list, and the round would report clean with the wallet having paid
  * nothing. Each listed contract is attributed by its own funding leg, so funding one contract
- * does not bring in another's payouts. Transfers between payers are steps of the payout, not
- * payments, and are left out.
+ * does not bring in another's payouts. Attribution is per transaction: if two wallets fund
+ * the same contract in one transaction, every transfer out of it counts for either wallet, so
+ * a round that relies on the verdict belongs in transactions dedicated to a single sender.
+ * Transfers between payers are steps of the payout, not payments, and are left out.
  *
  * Copies of one log are checked for agreement first, before any filtering:
  * a disagreeing copy the payer rule would have dropped — say, the same log read once from the

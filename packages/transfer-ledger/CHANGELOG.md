@@ -15,7 +15,10 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
   `transferFrom` needs no allowance on a standard ERC-20 — placed in a transaction where the
   contract paid a round matching the intent list reported the round clean with the wallet
   having paid nothing. Each listed contract is now attributed by its own funding leg, on every
-  path: transaction, block range, saved file and the offline library workflow.
+  path: transaction, block range, saved file and the offline library workflow. A saved
+  transfers file now also refuses a transfer of another token (`E_INVALID_ARGUMENT`) instead
+  of writing it under the file's token, which would have relabeled a funding leg in another
+  token and attributed the contract's payouts on the offline re-check.
 - A receipt is now validated before its logs count as payouts. The receipt must belong to the
   requested transaction, carry a `status` of `0x0` or `0x1`, and every log must match the
   receipt's transaction hash, block number, block hash and transaction index, with 32-byte
