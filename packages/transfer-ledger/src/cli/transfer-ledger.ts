@@ -171,8 +171,6 @@ async function loadTransfers(parsed: ParsedCli, io: CliIo, read: (path: string) 
     }
     // --payer on the command line wins; otherwise the payers the round was read with apply again.
     const payers = parsed.payers ?? saved.payers;
-    // `selectPayouts` refuses disagreeing copies before filtering; without payers, `reconcile`
-    // refuses them. Either way a file that contradicts itself fails instead of reporting clean.
     const transfers = payers === undefined ? saved.transfers : selectPayouts(saved.transfers, payers);
     const loaded: Loaded = { token: saved.token, transfers, read: saved.transfers, source: saved.source };
     if (payers !== undefined) loaded.payers = payers;

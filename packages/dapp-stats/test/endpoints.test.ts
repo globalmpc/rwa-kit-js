@@ -500,8 +500,7 @@ describe("a four-topic log", () => {
       return new Response(JSON.stringify(body));
     };
     const rpc = createRpc({ urls: "http://a", fetch });
-    // The walker rejects a log off its topic filter before it reaches the report.
-    await expect(computeReport({ rpc, address: DEFAULT_ADDRESS, fromBlock: 0 })).rejects.toMatchObject({ code: "E_RPC" });
+    await expect(computeReport({ rpc, address: DEFAULT_ADDRESS, fromBlock: 0 })).rejects.toMatchObject({ code: "E_MALFORMED_TRANSFER" });
   });
 });
 

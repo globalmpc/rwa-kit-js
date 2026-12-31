@@ -63,9 +63,7 @@ export interface Reconciliation {
  *
  * Transfers are first made unique by transaction hash plus log index, so reading the same
  * transaction twice cannot create a duplicate, while two transfers in one multisend transaction
- * stay two payments. Copies of one log that disagree throw `E_MALFORMED_TRANSFER` (see
- * `uniqueTransfers`): the round is not judged on a read that contradicts itself. Then, per
- * recipient:
+ * stay two payments. Then, per recipient:
  * 1. each intended line is matched with a transfer of exactly its amount, earliest first;
  * 2. a leftover transfer of an amount the recipient was meant to receive is a `duplicate`;
  * 3. remaining lines and transfers are paired by the smallest difference in amount first, and the
