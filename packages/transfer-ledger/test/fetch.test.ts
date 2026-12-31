@@ -121,6 +121,27 @@ describe("a multisend contract that pulls the total in first", () => {
     const result = await fetchTransfersByRange(createRpc({ urls: "http://a", fetch }), { token: TOKEN, payers: [PAYER, CONTRACT], fromBlock: 0, toBlock: 200 });
     expect(result.transfers.map((t) => t.to)).toEqual([address(1), address(2)]);
   });
+
+  // Anyone can put a zero-value Transfer(wallet -> contract, 0) into a transaction where the
+  // shared contract pays somebody else's round; that must not make those payouts this wallet's.
+  it("ignores the shared contract's payouts when the wallet's only move into it is zero-value", async () => {
+    const { fetch } = createFakeChain([
+      {
+        hash: hash(9),
+        blockNumber: 121,
+        logs: [
+          { from: PAYER, to: CONTRACT, amount: 0n },
+          { from: CONTRACT, to: address(1), amount: 10n },
+          { from: CONTRACT, to: address(2), amount: 20n },
+        ],
+      },
+    ]);
+    const rpc = createRpc({ urls: "http://a", fetch });
+    const byRange = await fetchTransfersByRange(rpc, { token: TOKEN, payers: [PAYER, CONTRACT], fromBlock: 0, toBlock: 200 });
+    expect(byRange.transfers).toEqual([]);
+    const byTransaction = await fetchTransfersByTransaction(rpc, { token: TOKEN, payers: [PAYER, CONTRACT], transactionHashes: [hash(9)] });
+    expect(byTransaction.transfers).toEqual([]);
+  });
 });
 
 describe("a receipt with a malformed field", () => {

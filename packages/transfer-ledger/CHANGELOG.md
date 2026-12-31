@@ -8,6 +8,14 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
 
 ### Fixed
 
+- A shared multisend contract's payouts now count only in a transaction where the payout
+  wallet funded that contract with a positive transfer of the same token. Before, any move by
+  the wallet in the transaction attributed the contract's payouts to the wallet's round, so a
+  zero-value `Transfer(wallet -> contract, 0)` — which anyone can create, as a zero
+  `transferFrom` needs no allowance on a standard ERC-20 — placed in a transaction where the
+  contract paid a round matching the intent list reported the round clean with the wallet
+  having paid nothing. Each listed contract is now attributed by its own funding leg, on every
+  path: transaction, block range, saved file and the offline library workflow.
 - A receipt is now validated before its logs count as payouts. The receipt must belong to the
   requested transaction, carry a `status` of `0x0` or `0x1`, and every log must match the
   receipt's transaction hash, block number, block hash and transaction index, with 32-byte
