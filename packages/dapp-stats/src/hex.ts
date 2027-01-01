@@ -13,6 +13,11 @@ export function isAddress(value: unknown): value is Hex {
   return typeof value === "string" && ADDRESS_PATTERN.test(value);
 }
 
+/** A stable lookup key for the same address across RPC encodings. */
+export function addressKey(address: Hex): Hex {
+  return address.toLowerCase() as Hex;
+}
+
 /** Decodes a hex quantity an endpoint returned into a `bigint`. Values here can exceed 2^53. */
 export function hexToBigInt(value: unknown, field: string): bigint {
   if (typeof value !== "string" || !QUANTITY_PATTERN.test(value)) {

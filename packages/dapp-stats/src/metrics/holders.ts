@@ -1,5 +1,5 @@
 import type { Hex } from "@globalmpc/evm-log-walker";
-import { ZERO_ADDRESS } from "../hex.js";
+import { addressKey, ZERO_ADDRESS } from "../hex.js";
 import type { Transfer } from "../transfers.js";
 
 /**
@@ -29,18 +29,20 @@ export function computeHolderCounts(
   for (const date of orderedDates) {
     if (!incomplete) {
       for (const transfer of transfersByDay.get(date) ?? []) {
-        if (transfer.from !== ZERO_ADDRESS) {
-          const current = balances.get(transfer.from) ?? 0n;
+        const from = addressKey(transfer.from);
+        const to = addressKey(transfer.to);
+        if (from !== ZERO_ADDRESS) {
+          const current = balances.get(from) ?? 0n;
           const next = current - transfer.value;
           if (next < 0n) {
             incomplete = true;
             break;
           }
-          if (next === 0n) balances.delete(transfer.from);
-          else balances.set(transfer.from, next);
+          if (next === 0n) balances.delete(from);
+          else balances.set(from, next);
         }
-        if (transfer.to !== ZERO_ADDRESS && transfer.value > 0n) {
-          balances.set(transfer.to, (balances.get(transfer.to) ?? 0n) + transfer.value);
+        if (to !== ZERO_ADDRESS && transfer.value > 0n) {
+          balances.set(to, (balances.get(to) ?? 0n) + transfer.value);
         }
       }
     }

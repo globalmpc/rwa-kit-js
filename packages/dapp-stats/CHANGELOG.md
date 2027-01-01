@@ -8,6 +8,10 @@ All notable changes to `@globalmpc/dapp-stats` are recorded here. The format fol
 
 ### Fixed
 
+- Count each address once across lowercase and mixed-case RPC responses. Different spellings
+  of one address could inflate active wallets and holders, understate wallet return, or make
+  the balance replay incorrectly report missing history.
+
 - A walk starting partway through a UTC day could understate the first 7-day or 30-day wallet
   return rate. Reports now show `null` for a rate that needs the missing part of that day.
 - `computeHolderCounts` no longer counts zero-value transfers as creating a holder. A zero
