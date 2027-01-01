@@ -8,6 +8,13 @@ All notable changes to `@globalmpc/evm-log-walker` are recorded here. The format
 
 ### Fixed
 
+- `createRpc` no longer treats a 200 body with neither a `result` nor an `error` (`{}`,
+  an `id` alone, `[]`, `error: null` alone) as a successful answer worth `undefined`: it
+  retries and fails over like any other malformed body, and does not stay on that endpoint.
+  A `result: null` still answers `null`, and a result beside `error: null` still answers
+  the result. An HTTP 4xx carrying a falsy `error` is a refusal again rather than an empty
+  success, and an `error.message` that is not a string reports an unknown JSON-RPC error
+  instead of failing inside the client.
 - `walkLogs` now checks every log an endpoint returns against the request: a log from an
   address outside the filter, outside the chunk's block range, off the topic filter
   (including a missing topic at a wildcard position), or repeating an earlier

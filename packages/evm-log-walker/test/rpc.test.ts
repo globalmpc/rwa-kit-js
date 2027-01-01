@@ -16,6 +16,83 @@ describe("createRpc", () => {
     expect(chain.calls.at(-1)?.url).toBe("http://b");
   });
 
+  it("fails over when a 200 body has neither a result nor an error, and does not stay on that endpoint", async () => {
+    // Every shape that answered nothing: an empty object, an id alone, an array, and a
+    // falsy `error` with no `result` beside it.
+    const bodies = ["{}", JSON.stringify({ jsonrpc: "2.0", id: 1 }), "[]", ...[null, 0, false, ""].map((error) => JSON.stringify({ error }))];
+    for (const body of bodies) {
+      const calls: string[] = [];
+      const fetchImpl: typeof globalThis.fetch = async (input) => {
+        calls.push(String(input));
+        return new Response(String(input) === "http://a" ? body : JSON.stringify({ jsonrpc: "2.0", id: 2, result: "0xa" }), { status: 200 });
+      };
+      const rpc = createRpc({ urls: ["http://a", "http://b"], fetch: fetchImpl, retries: 0, backoffMs: 1 });
+
+      expect(await rpc.call("eth_blockNumber", [])).toBe("0xa");
+      expect(calls).toEqual(["http://a", "http://b"]);
+
+      // The endpoint that answered is preferred, not the one that sent the empty body.
+      expect(await rpc.call("eth_blockNumber", [])).toBe("0xa");
+      expect(calls).toEqual(["http://a", "http://b", "http://b"]);
+    }
+  });
+
+  it("retries a body with neither a result nor an error, then reports no endpoint answered", async () => {
+    let calls = 0;
+    const fetchImpl: typeof globalThis.fetch = async () => {
+      calls++;
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1 }), { status: 200 });
+    };
+    const rpc = createRpc({ urls: "http://a", fetch: fetchImpl, retries: 1, backoffMs: 1 });
+
+    await expect(rpc.call("eth_blockNumber", [])).rejects.toMatchObject({
+      code: "E_RPC",
+      message: expect.stringContaining("no endpoint answered after 2 attempts (response body has neither a result nor an error)"),
+    });
+    expect(calls).toBe(2);
+  });
+
+  it("accepts a null result, and a result beside a null error", async () => {
+    for (const [body, expected] of [
+      [JSON.stringify({ jsonrpc: "2.0", id: 1, result: null }), null],
+      [JSON.stringify({ jsonrpc: "2.0", id: 1, error: null, result: "0xa" }), "0xa"],
+    ] as const) {
+      const fetchImpl: typeof globalThis.fetch = async () => new Response(body, { status: 200 });
+      const rpc = createRpc({ urls: "http://a", fetch: fetchImpl, retries: 0 });
+
+      expect(await rpc.call("eth_getTransactionByHash", ["0x00"])).toBe(expected);
+    }
+  });
+
+  it("surfaces an HTTP 4xx whose error is falsy as a refusal, not as an empty success", async () => {
+    const bodies = [...[null, 0, false, ""].map((error) => JSON.stringify({ error })), "[]", "{}"];
+    for (const body of bodies) {
+      const calls: string[] = [];
+      const fetchImpl: typeof globalThis.fetch = async (input) => {
+        calls.push(String(input));
+        return new Response(body, { status: 403 });
+      };
+      const rpc = createRpc({ urls: ["http://a", "http://b"], fetch: fetchImpl, retries: 0 });
+
+      const failure = (await rpc.call("eth_blockNumber", []).then(() => null, (error: unknown) => error)) as RpcError;
+      expect(failure).toBeInstanceOf(RpcError);
+      expect(failure).toMatchObject({ httpStatus: 403, refused: true, url: "http://a" });
+      expect(failure.detail).toContain("HTTP 403");
+      expect(calls).toEqual(["http://a"]);
+    }
+  });
+
+  it("reports an error whose message is not a string as an unknown JSON-RPC error", async () => {
+    const fetchImpl: typeof globalThis.fetch = async () =>
+      new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: 42 } }), { status: 200 });
+    const rpc = createRpc({ urls: "http://a", fetch: fetchImpl, retries: 0 });
+
+    const failure = (await rpc.call("eth_blockNumber", []).then(() => null, (error: unknown) => error)) as RpcError;
+    expect(failure).toBeInstanceOf(RpcError);
+    expect(failure).toMatchObject({ rpcCode: -32000 });
+    expect(failure.detail).toBe("unknown JSON-RPC error");
+  });
+
   it("returns a JSON-RPC error as RpcError without trying another endpoint", async () => {
     const chain = createFakeChain({ head: 100_000, maxLogSpan: 1_000 });
     const rpc = createRpc({ urls: ["http://a", "http://b"], fetch: chain.fetch });

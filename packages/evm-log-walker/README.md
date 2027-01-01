@@ -129,7 +129,7 @@ These are measurements, not documentation. Limits change; that is why `probeRpc`
 
 | Function | Purpose |
 |---|---|
-| `createRpc({ urls, headers?, retries?, backoffMs?, timeoutMs?, fetch? })` | JSON-RPC client. `urls` is one or more endpoints, each a string or `{ url, headers }`. Fails over between them on network errors, 5xx, 408 and 429, timeouts and redirects (never followed); retries with doubling backoff and honours `Retry-After`; sends a `user-agent` naming this package. A JSON-RPC error or an HTTP 4xx surfaces as `RpcError` from that endpoint without failover. |
+| `createRpc({ urls, headers?, retries?, backoffMs?, timeoutMs?, fetch? })` | JSON-RPC client. `urls` is one or more endpoints, each a string or `{ url, headers }`. Fails over between them on network errors, 5xx, 408 and 429, timeouts, malformed bodies (including a JSON body with neither a `result` nor an `error`) and redirects (never followed); retries with doubling backoff and honours `Retry-After`; sends a `user-agent` naming this package. A JSON-RPC error or an HTTP 4xx surfaces as `RpcError` from that endpoint without failover. |
 | `redactEndpoint(url)` | The form of an endpoint that appears in every error: its origin only (scheme, host, port). |
 | `sanitizeProviderText(text)` | What is done to any text an endpoint sent before it enters a message: control characters removed, whitespace collapsed, capped at 200 characters. |
 | `probeRpc(rpc, { address?, topics?, spans? })` | Measures `chainId`, `head`, `finalizedTag`, `maxLogSpan` (largest answered span at the head, `null` when logs are not served) and `archiveState`. `spans` may be given in any order; the largest is tried first. |

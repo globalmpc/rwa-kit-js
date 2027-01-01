@@ -56,8 +56,8 @@ interface Answer {
 
 /**
  * Creates a client that fails over between endpoints on transport failures (network errors,
- * 5xx, 408 and 429 responses, timeouts, malformed bodies, redirects) and stays on the endpoint
- * that last answered.
+ * 5xx, 408 and 429 responses, timeouts, malformed bodies — including a JSON body with neither
+ * a `result` nor an `error` — and redirects) and stays on the endpoint that last answered.
  *
  * A JSON-RPC error response is not a transport failure. It is returned to the caller as an
  * `RpcError` without trying the next endpoint, because it describes what this endpoint will and
@@ -100,12 +100,21 @@ export function createRpc(options: RpcOptions): Rpc {
       if (!isRefusalStatus(response.status)) {
         throw new Error(`HTTP ${response.status}`);
       }
-      // Some endpoints send a refusal as a 4xx carrying a JSON-RPC error body. Keep both.
-      const error = body?.error ?? { message: `HTTP ${response.status}${text ? ` ${text}` : ""}` };
+      // Some endpoints send a refusal as a 4xx carrying a JSON-RPC error body. Keep both. A
+      // falsy `error` (`null`, `0`, `false`, `""`) is no error at all, so the status speaks.
+      const error = body?.error || { message: `HTTP ${response.status}${text ? ` ${text}` : ""}` };
       return { error, httpStatus: response.status };
     }
     if (!body) {
       throw new Error("response body is not a JSON object");
+    }
+    // A 200 body with neither field answered nothing: `result: null` is a real answer (a
+    // transaction that was not found), but a missing `result` with no `error` beside it —
+    // `{}`, an `id` alone, `error: null` alone — is a malformed body, so it retries and
+    // fails over like a body that is not JSON at all, instead of handing back `undefined`
+    // and staying on that endpoint. A falsy `error` counts as no error, as on a 4xx above.
+    if (!Object.hasOwn(body, "result") && !body.error) {
+      throw new Error("response body has neither a result nor an error");
     }
     return body;
   }
@@ -142,7 +151,10 @@ export function createRpc(options: RpcOptions): Rpc {
               method,
               url: redactEndpoint(url),
               endpoint: { index: index + 1, count: endpoints.length },
-              message: answer.error.message ?? "unknown JSON-RPC error",
+              // The endpoint's wording only when it is wording: a `message` of any other
+              // shape is still a refusal, just one with nothing quotable in it.
+              message:
+                typeof answer.error.message === "string" && answer.error.message ? answer.error.message : "unknown JSON-RPC error",
               cause: answer.error,
             };
             if (typeof answer.error.code === "number") {
@@ -268,7 +280,9 @@ function sleep(ms: number): Promise<void> {
 function parseJsonObject(text: string): Answer | undefined {
   try {
     const parsed: unknown = JSON.parse(text);
-    return typeof parsed === "object" && parsed !== null ? (parsed as Answer) : undefined;
+    // An array is not an answer either: this client sends one request at a time, so a batch
+    // reply (or an empty `[]`) has no `result` to read.
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Answer) : undefined;
   } catch {
     return undefined;
   }
