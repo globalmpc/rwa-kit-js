@@ -37,6 +37,45 @@ describe("createRpc", () => {
     }
   });
 
+  it("fails over when a 200 body's error is not an object, and does not stay on that endpoint", async () => {
+    // A truthy `error` that is not an object is not a refusal anyone can read, so it must not
+    // stop the failover like a real JSON-RPC error — not even with a `result` beside it.
+    const bodies = [
+      ...[true, [], ["denied"], "denied", 42].map((error) => JSON.stringify({ jsonrpc: "2.0", id: 1, error })),
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x9", error: true }),
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x9", error: [] }),
+    ];
+    for (const body of bodies) {
+      const calls: string[] = [];
+      const fetchImpl: typeof globalThis.fetch = async (input) => {
+        calls.push(String(input));
+        return new Response(String(input) === "http://a" ? body : JSON.stringify({ jsonrpc: "2.0", id: 2, result: "0xa" }), { status: 200 });
+      };
+      const rpc = createRpc({ urls: ["http://a", "http://b"], fetch: fetchImpl, retries: 0, backoffMs: 1 });
+
+      expect(await rpc.call("eth_blockNumber", [])).toBe("0xa");
+      expect(calls).toEqual(["http://a", "http://b"]);
+
+      expect(await rpc.call("eth_blockNumber", [])).toBe("0xa");
+      expect(calls).toEqual(["http://a", "http://b", "http://b"]);
+    }
+  });
+
+  it("retries a body whose error is not an object, then reports no endpoint answered", async () => {
+    let calls = 0;
+    const fetchImpl: typeof globalThis.fetch = async () => {
+      calls++;
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: true }), { status: 200 });
+    };
+    const rpc = createRpc({ urls: "http://a", fetch: fetchImpl, retries: 1, backoffMs: 1 });
+
+    await expect(rpc.call("eth_blockNumber", [])).rejects.toMatchObject({
+      code: "E_RPC",
+      message: expect.stringContaining("no endpoint answered after 2 attempts (response body has an error that is not an object)"),
+    });
+    expect(calls).toBe(2);
+  });
+
   it("retries a body with neither a result nor an error, then reports no endpoint answered", async () => {
     let calls = 0;
     const fetchImpl: typeof globalThis.fetch = async () => {
@@ -52,10 +91,12 @@ describe("createRpc", () => {
     expect(calls).toBe(2);
   });
 
-  it("accepts a null result, and a result beside a null error", async () => {
+  it("accepts a null result, and a result beside a falsy error", async () => {
     for (const [body, expected] of [
       [JSON.stringify({ jsonrpc: "2.0", id: 1, result: null }), null],
       [JSON.stringify({ jsonrpc: "2.0", id: 1, error: null, result: "0xa" }), "0xa"],
+      [JSON.stringify({ jsonrpc: "2.0", id: 1, error: false, result: "0xa" }), "0xa"],
+      [JSON.stringify({ jsonrpc: "2.0", id: 1, error: 0, result: "0xa" }), "0xa"],
     ] as const) {
       const fetchImpl: typeof globalThis.fetch = async () => new Response(body, { status: 200 });
       const rpc = createRpc({ urls: "http://a", fetch: fetchImpl, retries: 0 });
@@ -64,8 +105,10 @@ describe("createRpc", () => {
     }
   });
 
-  it("surfaces an HTTP 4xx whose error is falsy as a refusal, not as an empty success", async () => {
-    const bodies = [...[null, 0, false, ""].map((error) => JSON.stringify({ error })), "[]", "{}"];
+  it("surfaces an HTTP 4xx whose error is not an object as a refusal, not as an empty success", async () => {
+    // Falsy or truthy, an `error` that is not an object carries nothing to read; the status
+    // still states the refusal, so there is no failover either.
+    const bodies = [...[null, 0, false, "", true, [], "denied", 42].map((error) => JSON.stringify({ error })), "[]", "{}"];
     for (const body of bodies) {
       const calls: string[] = [];
       const fetchImpl: typeof globalThis.fetch = async (input) => {
@@ -83,14 +126,21 @@ describe("createRpc", () => {
   });
 
   it("reports an error whose message is not a string as an unknown JSON-RPC error", async () => {
-    const fetchImpl: typeof globalThis.fetch = async () =>
-      new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: 42 } }), { status: 200 });
-    const rpc = createRpc({ urls: "http://a", fetch: fetchImpl, retries: 0 });
+    // An error object with nothing quotable in it is still a refusal, so no failover.
+    for (const error of [{ code: -32000, message: 42 }, {}]) {
+      const calls: string[] = [];
+      const fetchImpl: typeof globalThis.fetch = async (input) => {
+        calls.push(String(input));
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error }), { status: 200 });
+      };
+      const rpc = createRpc({ urls: ["http://a", "http://b"], fetch: fetchImpl, retries: 0 });
 
-    const failure = (await rpc.call("eth_blockNumber", []).then(() => null, (error: unknown) => error)) as RpcError;
-    expect(failure).toBeInstanceOf(RpcError);
-    expect(failure).toMatchObject({ rpcCode: -32000 });
-    expect(failure.detail).toBe("unknown JSON-RPC error");
+      const failure = (await rpc.call("eth_blockNumber", []).then(() => null, (thrown: unknown) => thrown)) as RpcError;
+      expect(failure).toBeInstanceOf(RpcError);
+      if ("code" in error) expect(failure).toMatchObject({ rpcCode: -32000 });
+      expect(failure.detail).toBe("unknown JSON-RPC error");
+      expect(calls).toEqual(["http://a"]);
+    }
   });
 
   it("returns a JSON-RPC error as RpcError without trying another endpoint", async () => {
