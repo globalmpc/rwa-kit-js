@@ -140,4 +140,97 @@ describe("selectPayouts", () => {
     expect(selectPayouts([base, other], [PAYER])).toEqual([base]);
     expect(selectPayouts([], [PAYER])).toEqual([]);
   });
+
+  // A shared multisend pays for many senders. The wallet merely moving the token somewhere in
+  // the same transaction does not make the contract's payouts the wallet's round: a zero-value
+  // transferFrom needs no allowance on a standard ERC-20, so anyone can put
+  // Transfer(wallet -> contract, 0) into a transaction where the contract pays a round that
+  // matches the intent list, and the round would report clean with the wallet having paid 0.
+  // The contract's payouts count only when the wallet actually funded that contract, in that
+  // transaction, in the same token, with a positive amount.
+  describe("a shared multisend contract", () => {
+    const CONTRACT = address(0x5e5e);
+    const OTHER_CONTRACT = address(0xbeef);
+    const leg = (change: Partial<Transfer>): Transfer => ({ ...base, from: PAYER, to: CONTRACT, amount: 30n, logIndex: 0, ...change });
+    const payout = (change: Partial<Transfer>): Transfer => ({
+      ...base,
+      from: CONTRACT,
+      to: address(1),
+      amount: 10n,
+      logIndex: 1,
+      ...change,
+    });
+    const payouts = [payout({}), payout({ to: address(2), amount: 20n, logIndex: 2 })];
+
+    it("does not count the contract's payouts on a zero-value funding leg, so the round is not clean", () => {
+      const selected = selectPayouts([leg({ amount: 0n }), ...payouts], [PAYER, CONTRACT]);
+      expect(selected).toEqual([]);
+      const result = reconcile(
+        [
+          { recipient: address(1), amount: 10n, line: 2 },
+          { recipient: address(2), amount: 20n, line: 3 },
+        ],
+        selected,
+      );
+      expect(result.clean).toBe(false);
+      expect(result.paidTotal).toBe(0n);
+    });
+
+    it("does not count them when the wallet paid someone else in the transaction instead", () => {
+      // The wallet's own move still counts as its payout; the contract's do not join it.
+      expect(selectPayouts([leg({ to: address(0xdead) }), ...payouts], [PAYER, CONTRACT])).toEqual([leg({ to: address(0xdead) })]);
+      // A direct payment to a recipient is the wallet's own payout, but it funds no contract.
+      expect(selectPayouts([leg({ to: address(1), amount: 10n }), ...payouts], [PAYER, CONTRACT])).toEqual([
+        leg({ to: address(1), amount: 10n }),
+      ]);
+    });
+
+    it("does not count them when the wallet funded a different contract, or in a different token or transaction", () => {
+      expect(selectPayouts([leg({ to: OTHER_CONTRACT }), ...payouts], [PAYER, CONTRACT, OTHER_CONTRACT])).toEqual([]);
+      expect(selectPayouts([leg({ token: OTHER_TOKEN }), ...payouts], [PAYER, CONTRACT])).toEqual([]);
+      expect(selectPayouts([leg({ transactionHash: hash(2) }), ...payouts], [PAYER, CONTRACT])).toEqual([]);
+      expect(selectPayouts([leg({ amount: -30n }), ...payouts], [PAYER, CONTRACT])).toEqual([]);
+    });
+
+    it("counts them when the wallet funded the contract positively in the same transaction, leaving the leg out", () => {
+      expect(selectPayouts([leg({}), ...payouts], [PAYER, CONTRACT])).toEqual(payouts);
+      // A zero leg beside a positive one changes nothing, and exact copies still count downstream.
+      expect(selectPayouts([leg({ amount: 0n, logIndex: 3 }), leg({}), leg({}), ...payouts], [PAYER, CONTRACT])).toEqual(payouts);
+    });
+
+    it("attributes each contract by its own funding leg when several are listed", () => {
+      const otherPayout = payout({ from: OTHER_CONTRACT, to: address(3), amount: 7n, logIndex: 3 });
+      const transfers = [leg({}), leg({ to: OTHER_CONTRACT, amount: 7n, logIndex: 4 }), ...payouts, otherPayout];
+      expect(selectPayouts(transfers, [PAYER, CONTRACT, OTHER_CONTRACT])).toEqual([...payouts, otherPayout]);
+      expect(selectPayouts(transfers.slice(1), [PAYER, CONTRACT, OTHER_CONTRACT])).toEqual([otherPayout]);
+    });
+
+    it("matches the funding leg whatever the letter case of the addresses and the hash", () => {
+      const upper = (value: Hex) => `0x${value.slice(2).toUpperCase()}` as Hex;
+      const mixed = [
+        leg({ token: upper(TOKEN), from: upper(PAYER), to: upper(CONTRACT), transactionHash: upper(hash(0xabc)) }),
+        payout({ from: upper(CONTRACT), transactionHash: hash(0xabc) }),
+      ];
+      expect(selectPayouts(mixed, [upper(PAYER), upper(CONTRACT)])).toEqual([mixed[1]]);
+    });
+
+    it("applies the same rule through the public saved-file workflow", () => {
+      const saved = parseSavedTransfers(serializeTransfers(TOKEN, [leg({ amount: 0n }), ...payouts], "saved", 56, [PAYER, CONTRACT]));
+      expect(selectPayouts(saved.transfers, saved.payers as Hex[])).toEqual([]);
+    });
+
+    it("refuses to save a funding leg of another token, which the file would relabel as its own", () => {
+      // In memory the leg funds the contract in OTHER_TOKEN, so the payouts do not count. The
+      // saved file names one token for every entry; writing this leg into a TOKEN file would
+      // bring it back as a TOKEN funding leg and the re-check would report the round clean.
+      expect(selectPayouts([leg({ token: OTHER_TOKEN }), ...payouts], [PAYER, CONTRACT])).toEqual([]);
+      expect(() => serializeTransfers(TOKEN, [leg({ token: OTHER_TOKEN }), ...payouts], "saved", 56, [PAYER, CONTRACT])).toThrow(
+        expect.objectContaining({ code: "E_INVALID_ARGUMENT" }),
+      );
+      // The same token in another letter case is still the file's token, and saves fine.
+      const upper = (value: Hex) => `0x${value.slice(2).toUpperCase()}` as Hex;
+      const saved = parseSavedTransfers(serializeTransfers(TOKEN, [leg({ token: upper(TOKEN) }), ...payouts], "saved", 56, [PAYER, CONTRACT]));
+      expect(selectPayouts(saved.transfers, saved.payers as Hex[])).toHaveLength(payouts.length);
+    });
+  });
 });

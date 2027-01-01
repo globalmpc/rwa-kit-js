@@ -121,8 +121,17 @@ function differingFields(kept: Transfer, copy: Transfer): string[] {
  * Keeps the transfers that are payouts of one payer's round. `payers[0]` is the payout wallet;
  * further payers are contracts that pay on its behalf, such as a multisend that pulls the total in
  * first and pays recipients from itself. Such a contract is often shared by many senders, so a
- * transfer from it counts only inside a transaction in which the payout wallet itself moved the
- * token. Transfers between payers are steps of the payout, not payments, and are left out.
+ * transfer from it counts only inside a transaction in which the payout wallet funded that
+ * contract: a positive transfer from the wallet to that contract, in the same token. The wallet
+ * merely moving the token somewhere in the transaction is not enough — a zero-value
+ * `transferFrom` needs no allowance on a standard ERC-20, so anyone could put
+ * `Transfer(wallet -> contract, 0)` into a transaction where the shared contract pays a round
+ * matching the intent list, and the round would report clean with the wallet having paid
+ * nothing. Each listed contract is attributed by its own funding leg, so funding one contract
+ * does not bring in another's payouts. Attribution is per transaction: if two wallets fund
+ * the same contract in one transaction, every transfer out of it counts for either wallet, so
+ * a round that relies on the verdict belongs in transactions dedicated to a single sender.
+ * Transfers between payers are steps of the payout, not payments, and are left out.
  *
  * Copies of one log are checked for agreement first, before any filtering:
  * a disagreeing copy the payer rule would have dropped — say, the same log read once from the
@@ -134,11 +143,21 @@ export function selectPayouts(transfers: readonly Transfer[], payers: readonly H
   copiesByKey(transfers);
   const listed = new Set(payers.map(normalizeAddress));
   const wallet = normalizeAddress(payers[0] as Hex);
-  const walletTransactions = new Set(transfers.filter((transfer) => transfer.from === wallet).map((transfer) => transfer.transactionHash));
-  return transfers.filter(
-    (transfer) =>
-      listed.has(transfer.from) &&
-      !listed.has(transfer.to) &&
-      (transfer.from === wallet || walletTransactions.has(transfer.transactionHash)),
-  );
+  // One entry per (transaction, token, contract) the wallet funded positively. Addresses and
+  // hashes are compared without regard to letter case, as everywhere else in this package.
+  const funded = new Set<string>();
+  for (const transfer of transfers) {
+    const to = normalizeAddress(transfer.to);
+    if (normalizeAddress(transfer.from) === wallet && transfer.amount > 0n && to !== wallet && listed.has(to)) {
+      funded.add(`${transfer.transactionHash.toLowerCase()}:${normalizeAddress(transfer.token)}:${to}`);
+    }
+  }
+  return transfers.filter((transfer) => {
+    const from = normalizeAddress(transfer.from);
+    return (
+      listed.has(from) &&
+      !listed.has(normalizeAddress(transfer.to)) &&
+      (from === wallet || funded.has(`${transfer.transactionHash.toLowerCase()}:${normalizeAddress(transfer.token)}:${from}`))
+    );
+  });
 }

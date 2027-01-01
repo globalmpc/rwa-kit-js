@@ -133,9 +133,23 @@ export interface SavedTransfers {
  * multisend contract, to decide again on a re-check.
  */
 export function serializeTransfers(token: Hex, transfers: readonly Transfer[], source: string, chainId?: number, payers?: readonly Hex[]): string {
+  // The file names one token for every entry, so a transfer of another token would come back
+  // relabeled as this one: a funding leg in another token would then attribute a contract's
+  // payouts on the offline re-check that the in-memory transfers correctly reject. Refuse to
+  // write such a file instead.
+  const fileToken = normalizeAddress(token);
+  for (const [index, transfer] of transfers.entries()) {
+    if (normalizeAddress(transfer.token) !== fileToken) {
+      throw new LedgerError(
+        "E_INVALID_ARGUMENT",
+        `transfer ${index + 1} is of token ${normalizeAddress(transfer.token)}, not the file's token ${fileToken}; ` +
+          "a saved transfers file holds one token",
+      );
+    }
+  }
   const saved: SavedTransfers = {
     format: "transfer-ledger/transfers@1",
-    token: normalizeAddress(token),
+    token: fileToken,
     source,
     transfers: transfers.map((transfer) => ({
       from: transfer.from,

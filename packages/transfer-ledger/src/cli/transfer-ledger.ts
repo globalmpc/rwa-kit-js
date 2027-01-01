@@ -57,7 +57,7 @@ Options:
   --payer <address>    only payouts from this wallet count. Repeat it, wallet
                         first, for a multisend contract that pulls the total in
                         and pays from itself: its transfers count only in
-                        transactions where the wallet moved the token too.
+                        transactions where the wallet funded it positively.
                         Required with --from, recommended with --tx
   --round <name>       the round to check, when the intent file holds several
   --rpc <url>          JSON-RPC endpoint; repeat to add fallbacks. Every
