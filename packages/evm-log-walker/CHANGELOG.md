@@ -17,7 +17,11 @@ All notable changes to `@globalmpc/evm-log-walker` are recorded here. The format
   beside a falsy `error` still answers the result. An HTTP 4xx carrying an `error` that is
   not an object is a refusal again rather than an empty success, and an `error.message`
   that is not a string reports an unknown JSON-RPC error instead of failing inside the
-  client.
+  client. Concurrent calls each keep the endpoint order they started with, so one call
+  succeeding on a fallback cannot make another retry the endpoint it just failed on and
+  skip that fallback. An accepted error object with no numeric `code` (`{}`, a
+  non-string `message`) now reports `RpcError.refused` as true, so `probeRpc` records
+  the capability as not served instead of surfacing a transport failure.
 - `walkLogs` now checks every log an endpoint returns against the request: a log from an
   address outside the filter, outside the chunk's block range, off the topic filter
   (including a missing topic at a wildcard position), or repeating an earlier

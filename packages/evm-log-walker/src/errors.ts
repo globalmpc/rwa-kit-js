@@ -39,6 +39,11 @@ export interface RpcErrorDetails {
   rpcCode?: number;
   /** The HTTP status when the endpoint refused the request without a JSON-RPC body. */
   httpStatus?: number;
+  /**
+   * The endpoint answered and declined, stated outright for a JSON-RPC error object that
+   * carries no numeric `code` (and no HTTP status), where the code alone would not show it.
+   */
+  refused?: boolean;
   cause?: unknown;
 }
 
@@ -49,6 +54,7 @@ export class RpcError extends WalkerError {
   readonly url: string;
   readonly rpcCode: number | undefined;
   readonly httpStatus: number | undefined;
+  readonly #refused: boolean;
   /** The endpoint's own wording, or the transport failure, without the method and endpoint. */
   readonly detail: string;
 
@@ -66,6 +72,7 @@ export class RpcError extends WalkerError {
     this.url = details.url;
     this.rpcCode = details.rpcCode;
     this.httpStatus = details.httpStatus;
+    this.#refused = details.refused === true || details.rpcCode !== undefined || details.httpStatus !== undefined;
     this.detail = detail;
   }
 
@@ -75,7 +82,7 @@ export class RpcError extends WalkerError {
    * that the client already retried and failed over.
    */
   get refused(): boolean {
-    return this.rpcCode !== undefined || this.httpStatus !== undefined;
+    return this.#refused;
   }
 }
 

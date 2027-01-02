@@ -130,11 +130,15 @@ export function createRpc(options: RpcOptions): Rpc {
   return {
     urls,
     async call<T>(method: string, params: readonly unknown[]): Promise<T> {
+      // Snapshot the starting endpoint: concurrent calls share `preferred`, and one that
+      // succeeds mid-flight must not move this call's offsets onto an endpoint it already
+      // tried, skipping the healthy fallback.
+      const start = preferred;
       let lastCause: unknown;
-      let lastUrl = urls[preferred] as string;
+      let lastUrl = urls[start] as string;
       let attempts = 0;
       for (let offset = 0; offset < endpoints.length; offset++) {
-        const index = (preferred + offset) % endpoints.length;
+        const index = (start + offset) % endpoints.length;
         const endpoint = endpoints[index] as ResolvedEndpoint;
         const url = endpoint.url;
         lastUrl = url;
@@ -164,6 +168,10 @@ export function createRpc(options: RpcOptions): Rpc {
               message:
                 typeof answer.error.message === "string" && answer.error.message ? answer.error.message : "unknown JSON-RPC error",
               cause: answer.error,
+              // An accepted error object is a refusal even when it carries no numeric
+              // code (`{}`, `{ message: 42 }`): say so outright, or `refused` would
+              // read false and callers would treat it as a transport failure.
+              refused: true,
             };
             if (typeof answer.error.code === "number") {
               details.rpcCode = answer.error.code;

@@ -48,6 +48,30 @@ describe("probeRpc", () => {
     expect(capabilities.archiveState).toBe(false);
   });
 
+  it("counts a code-less error object as a capability not served, not a transport failure", async () => {
+    const fetchImpl: typeof globalThis.fetch = async (_input, init) => {
+      const { id, method } = JSON.parse(String(init?.body)) as { id: number; method: string };
+      const body =
+        method === "eth_chainId"
+          ? { jsonrpc: "2.0", id, result: "0x38" }
+          : method === "eth_blockNumber"
+            ? { jsonrpc: "2.0", id, result: "0xa" }
+            : method === "eth_getBlockByNumber"
+              ? { jsonrpc: "2.0", id, error: {} }
+              : method === "eth_getCode"
+                ? { jsonrpc: "2.0", id, error: { message: 42 } }
+                : { jsonrpc: "2.0", id, result: [] };
+      return new Response(JSON.stringify(body), { status: 200 });
+    };
+    const rpc = createRpc({ urls: "http://a", fetch: fetchImpl, retries: 0 });
+
+    const capabilities = await probeRpc(rpc, { spans: [1] });
+
+    expect(capabilities.finalizedTag).toBe(false);
+    expect(capabilities.archiveState).toBe(false);
+    expect(capabilities.maxLogSpan).toBe(1);
+  });
+
   it("never probes below block 0 on a short chain", async () => {
     const chain = createFakeChain({ head: 50, maxLogSpan: 100_000 });
     const rpc = createRpc({ urls: "http://a", fetch: chain.fetch });
