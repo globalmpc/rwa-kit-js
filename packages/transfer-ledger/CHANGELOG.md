@@ -6,6 +6,8 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-02
+
 ### Fixed
 
 - A shared multisend contract's payouts now count only in a transaction where the payout
@@ -35,6 +37,12 @@ All notable changes to `@globalmpc/transfer-ledger` are recorded here. The forma
   copy cannot be filtered out of sight on any path — block range, saved file, or the offline
   library workflow in `examples/check.mjs`.
   Exact copies, letter case aside, still collapse and count as repeated inputs.
+
+### Changed
+
+- `@globalmpc/evm-log-walker` is now 0.1.4. An endpoint that answers with neither a result nor an
+  error is retried and then replaced by the next one, and logs that do not match the request are
+  refused instead of counted.
 
 ## [0.2.0] - 2026-12-15
 

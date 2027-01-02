@@ -21,7 +21,7 @@ importers:
   packages/address-guard:
     dependencies:
       '@globalmpc/evm-log-walker':
-        specifier: 0.1.3
+        specifier: 0.1.4
         version: link:../evm-log-walker
       '@noble/hashes':
         specifier: 2.4.0
@@ -49,7 +49,7 @@ importers:
   packages/dapp-stats:
     dependencies:
       '@globalmpc/evm-log-walker':
-        specifier: 0.1.3
+        specifier: 0.1.4
         version: link:../evm-log-walker
     devDependencies:
       '@types/node':
@@ -80,7 +80,7 @@ importers:
   packages/holder-snapshot:
     dependencies:
       '@globalmpc/evm-log-walker':
-        specifier: 0.1.3
+        specifier: 0.1.4
         version: link:../evm-log-walker
     devDependencies:
       '@types/node':
@@ -102,7 +102,7 @@ importers:
   packages/hot-wallet-watch:
     dependencies:
       '@globalmpc/evm-log-walker':
-        specifier: 0.1.3
+        specifier: 0.1.4
         version: link:../evm-log-walker
     devDependencies:
       '@types/node':
@@ -142,7 +142,7 @@ importers:
   packages/transfer-ledger:
     dependencies:
       '@globalmpc/evm-log-walker':
-        specifier: 0.1.3
+        specifier: 0.1.4
         version: link:../evm-log-walker
     devDependencies:
       '@types/node':

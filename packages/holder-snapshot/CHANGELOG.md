@@ -6,6 +6,14 @@ All notable changes to `@globalmpc/holder-snapshot` are recorded here. The forma
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-02
+
+### Changed
+
+- `@globalmpc/evm-log-walker` is now 0.1.4. An endpoint that answers with neither a result nor an
+  error is retried and then replaced by the next one, and logs that do not match the request are
+  refused instead of counted.
+
 ## [0.2.0] - 2026-12-15
 
 ### Breaking
