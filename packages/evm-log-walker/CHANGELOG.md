@@ -6,6 +6,8 @@ All notable changes to `@globalmpc/evm-log-walker` are recorded here. The format
 
 ## [Unreleased]
 
+## [0.1.4] - 2027-01-02
+
 ### Fixed
 
 - `createRpc` no longer treats a 200 body with neither a `result` nor an `error` (`{}`,

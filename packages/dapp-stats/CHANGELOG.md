@@ -6,6 +6,8 @@ All notable changes to `@globalmpc/dapp-stats` are recorded here. The format fol
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-02
+
 ### Fixed
 
 - Count each address once across lowercase and mixed-case RPC responses. Different spellings
@@ -18,6 +20,12 @@ All notable changes to `@globalmpc/dapp-stats` are recorded here. The format fol
   transfer, zero mint or zero self-transfer to an address with no balance used to leave a
   zero-balance entry in the replay, inflating the published holder count. This mirrors the
   `transfer.value > 0n` guard `holder-snapshot` already applies.
+
+### Changed
+
+- `@globalmpc/evm-log-walker` is now 0.1.4. An endpoint that answers with neither a result nor an
+  error is retried and then replaced by the next one, and logs that do not match the request are
+  refused instead of counted.
 
 ## [0.2.0] - 2026-12-15
 

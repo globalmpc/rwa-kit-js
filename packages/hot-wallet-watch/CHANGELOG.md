@@ -6,6 +6,13 @@ All notable changes to `@globalmpc/hot-wallet-watch` are recorded here. The form
 
 ## [Unreleased]
 
+## [0.1.3] - 2027-01-02
+
+### Changed
+
+- `@globalmpc/evm-log-walker` is now 0.1.4. An endpoint that answers with neither a result nor an
+  error is retried and then replaced by the next one.
+
 ## [0.1.2] - 2026-12-15
 
 ### Added
